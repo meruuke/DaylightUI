@@ -683,6 +683,17 @@ T.test("pad: a changed list is found again and the D-pad goes where it's aimed, 
     DUI.Pad.Settle()
     stub.RunTimers()
     T.truthy(nav.top, "a hidden row gives the stop up")
+    -- A window can say where the D-pad goes instead (the options window: the
+    -- page's first row). Top left there is the page list, whose first entry,
+    -- once the D-pad lands on it, shows the Home page.
+    nav.top, nav.target = nil, nil
+    local first = CreateFrame("Button", nil, f)
+    first:Show()
+    f.padFallback = function() return first end
+    DUI.Pad.Settle()
+    stub.RunTimers()
+    T.eq(nav.target, first, "the window's own fallback")
+    T.falsy(nav.top, "not the top left")
     clearAll()
 end)
 
@@ -1410,6 +1421,54 @@ T.test("pad chat: sharing on a controller with no box open picks a channel inste
     done(); clear()
 end)
 
+-- A controller player's report (quests): chat opened, over to another window to
+-- link something, and Enter or Escape got "the game blocked
+-- SetPreferredGamepadInteractTarget()". Going to the other window cleared the
+-- box's focus; the game's InsertLink gave it back from inside Daylight UI's click,
+-- so the chat's controller focus was taken under its taint. Every link goes
+-- through DUI.InsertLink: Pad.Share, and Parts.ItemClick's Shift step.
+T.test("pad chat: a link into a chat box the controller left never takes the box's focus", function()
+    local DUI = stub.Load()
+    controller(true)
+    local chat = stub.GameChat()
+    local link = "|Hitem:6948|h[Hearthstone]|h"
+    chat.Open(); chat.box:SetText("look "); chat.Away()
+    DUI.Pad.Share(link)
+    T.eq(chat.box:GetText(), "look " .. link, "Pad.Share: the link went in")
+    chat.Open(); chat.Enter()
+    T.deq(chat.blocked, {}, "Pad.Share: nothing refused after sending")
+    -- An item row's Shift-click goes through the game's HandleModifiedItemClick
+    -- (ItemButtonTemplate.lua), whose link step is the same InsertLink.
+    local was = { _G.IsModifiedClick, _G.HandleModifiedItemClick }
+    _G.IsModifiedClick = function(k) return k == "CHATLINK" end
+    _G.HandleModifiedItemClick = function(l)
+        if IsModifiedClick("CHATLINK") and ChatFrameUtil.InsertLink(l) then return true end
+        return false
+    end
+    chat.Open(); chat.Away()
+    T.truthy(DUI.Win.Parts.ItemClick(link), "taken")
+    T.eq(chat.box:GetText(), link, "Parts.ItemClick: the link went in")
+    chat.Open(); chat.Enter()
+    T.deq(chat.blocked, {}, "Parts.ItemClick: nothing refused after sending")
+    -- The macro text has the keyboard: the game's insert puts it there, as before.
+    local macro = CreateFrame("EditBox", "MacroFrameText", UIParent)
+    local into
+    macro.Insert = function(_, t) into = t end
+    chat.Open(); chat.Away()
+    macro:SetFocus()
+    local insert = ChatFrameUtil.InsertLink
+    ChatFrameUtil.InsertLink = function(l)
+        if MacroFrameText:HasFocus() then MacroFrameText:Insert(l) return true end
+        return insert(l)
+    end
+    T.truthy(DUI.InsertLink(link))
+    T.eq(into, link, "into the macro, not the chat")
+    macro:ClearFocus()
+    _G.MacroFrameText = nil
+    _G.IsModifiedClick, _G.HandleModifiedItemClick = was[1], was[2]
+    chat.done(); clear()
+end)
+
 T.test("pad chat: sharing with a mouse and no box open picks a channel too, never opening the game's box", function()
     local DUI = stub.Load()
     controller(false)
@@ -1455,6 +1514,32 @@ T.test("pad: the world map comes off the controller's list for a fight and back 
     clearAll()
 end)
 
+-- A map alone on the list stays there: taking it off emptied the game's list
+-- from addon code, the bindings went back to core, and the game refused its
+-- own SetPreferredGamepadInteractTarget, then RunBinding and DescendStop as the
+-- map was closed (a player's report, opening and closing the map a lot).
+T.test("pad: a world map alone on the controller's list stays on it through a fight", function()
+    local DUI = stub.Load()
+    local m = strict(true)
+    fresh(m)
+    local oldMap = _G.WorldMapFrame
+    local map = CreateFrame("Frame", nil, UIParent)
+    _G.WorldMapFrame = map
+    m:FrameShown(map)
+    stub.SetRestriction("Combat", true)
+    stub.EnterCombat()
+    T.eq(has(m, map), true, "kept, as the game's own UI keeps it")
+    T.eq(m.toCore, 0, "the game's list never emptied from addon code")
+    T.eq(m.refused, 0)
+    stub.SetRestriction("Combat", false)
+    stub.LeaveCombat()
+    stub.RunTimers()
+    T.eq(has(m, map), true)
+    T.eq(m.toCore, 0); T.eq(m.refused, 0)
+    _G.WorldMapFrame = oldMap
+    clearAll()
+end)
+
 T.test("pad: a world map closed in the fight isn't put back on the list", function()
     local DUI = stub.Load()
     local m = strict(true)
@@ -1463,6 +1548,7 @@ T.test("pad: a world map closed in the fight isn't put back on the list", functi
     local map = CreateFrame("Frame", nil, UIParent)
     _G.WorldMapFrame = map
     m:FrameShown(map)
+    m:FrameShown(CreateFrame("Frame", nil, UIParent), true)   -- a pop-up, so the map comes off
     stub.SetRestriction("Combat", true)
     stub.EnterCombat()
     map:Hide()
@@ -1474,3 +1560,59 @@ T.test("pad: a world map closed in the fight isn't put back on the list", functi
     clearAll()
 end)
 
+
+-- A Whisper button and a menu's Whisper line: the mouse click lands on the
+-- game's own name link laid over it, so the game opens its chat box set to
+-- that person, and none of Daylight UI's code is on the stack while it does
+-- (the box stays clean; a player wanted the chat box, not a separate window).
+T.test("pad chat: a mouse Whisper is the game's own name link, with no Daylight UI code in the click", function()
+    local DUI = stub.Load()
+    controller(false)
+    local got = {}
+    local setItemRef = _G.SetItemRef
+    _G.SetItemRef = function(link, _, button)
+        got[#got + 1] = { link = link, button = button, game = (stub.gameClick or 0) > 0, addon = stub.AddonOnStack() }
+    end
+    local function linkOf(o) return string.match(o.text:GetText() or "", "^|H(.-)|h") end
+    local b = CreateFrame("Button", nil, UIParent)
+    b:SetSize(120, 26)
+    local after = 0
+    DUI.Pad.WhisperOver(b, { name = "Arthas" }, function() after = after + 1 end)
+    local o = b.whisperOver
+    T.truthy(o and o:IsShown(), "the game's link lies over the button")
+    T.eq(linkOf(o), "player:Arthas")
+    o.__scripts.OnHyperlinkClick(o, linkOf(o), o.text:GetText(), "LeftButton")
+    T.eq(#got, 1, "the game's own link click")
+    T.truthy(got[1].game, "run as the game's code")
+    T.isnil(got[1].addon, "no Daylight UI code on the stack in the click")
+    T.eq(after, 1, "after runs once the game has handled it")
+    -- A Battle.net friend: the game's Battle.net name link.
+    DUI.Pad.WhisperOver(b, { bn = 7, name = "Jaina" })
+    T.eq(linkOf(o), "BNplayer:Jaina:7:0")
+    -- On a controller the D-pad can't press a link: the button's own click runs.
+    controller(true)
+    DUI.Pad.WhisperOver(b, { name = "Arthas" })
+    T.falsy(o:IsShown(), "no link on a controller")
+    controller(false)
+    DUI.Pad.WhisperOver(b, nil)
+    T.falsy(o:IsShown(), "no one to whisper, no link")
+    -- A menu's Whisper line gets it too, and the menu closes after the game's click.
+    local W = DUI.Widgets
+    local picked
+    W.OpenMenu(b, { "whisper", "invite" }, { whisper = "Whisper", invite = "Invite" }, nil,
+        function(k) picked = k end, nil, { whisper = { whisper = { name = "Thrall" } } })
+    local H = require("helpers")
+    local row, other = H.menuRowOf(W, "whisper"), H.menuRowOf(W, "invite")
+    local ro = row and row.whisperOver
+    T.truthy(ro and ro:IsShown(), "the Whisper line wears the link")
+    T.eq(linkOf(ro), "player:Thrall")
+    T.falsy(other.whisperOver and other.whisperOver:IsShown(), "other lines don't")
+    ro.__scripts.OnHyperlinkClick(ro, linkOf(ro), ro.text:GetText(), "LeftButton")
+    T.eq(got[#got].link, "player:Thrall")
+    T.isnil(got[#got].addon, "no Daylight UI code on the stack in the click")
+    T.isnil(W.menuOwner, "the menu closed")
+    T.isnil(picked, "Daylight UI's own whisper didn't run as well")
+    _G.SetItemRef = setItemRef
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    clear()
+end)

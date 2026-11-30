@@ -71,10 +71,13 @@ local function tip(owner, title, line, hint)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         local Tips = DUI.Tips
         Tips.Clear()
-        Tips.Title(type(title) == "function" and title() or title)
-        local l = type(line) == "function" and line() or line
+        -- A piece given as a function may have nothing to say right now (nil), so
+        -- "f() or f" would hand the function itself on.
+        local function read(v) if type(v) == "function" then return v() end return v end
+        Tips.Title(read(title))
+        local l = read(line)
         if l then Tips.Text(l) end
-        local h = type(hint) == "function" and hint() or hint
+        local h = read(hint)
         if h then Tips.Hint(h) end
         Tips.Flush(GameTooltip)
         GameTooltip:Show()
@@ -164,8 +167,9 @@ function Window.Place(f)
     if type(pos) == "table" and type(pos[1]) == "number" and type(s) == "number" and s > 0 then
         f:SetPoint(type(pos.at) == "string" and pos.at or "TOPLEFT", UIParent, "BOTTOMLEFT", pos[1] * u / s, pos[2] * u / s)
     else
+        -- Counted from the play area's edges (General > Size), like every default spot.
         local d = f.defaultPoint
-        f:SetPoint(d[1], UIParent, d[2], d[3], d[4])
+        f:SetPoint(d[1], UIParent, d[2], DUI.Movers.AreaX(d[2], d[3]), d[4])
     end
 end
 
@@ -380,6 +384,7 @@ function Window.Create(spec)
         self.opening = true
         if self.stale then Window.Relayout(self) end
         Window.FillDirty(self)
+        ns.Items.CheckIcons()   -- slots filled while closed whose picture came late
         self.opening = nil
         ns.Items.ShineNew(self)
         if spec.onShow then spec.onShow(self) end
@@ -1192,9 +1197,9 @@ function Window.UpdateFooter(f)
             local hex = DUI.Win.Parts.Hex(c and c.color or { DUI.Style.Pop() })
             s = s .. " / " .. hex .. e.free .. "|r"
         end
-        f.free:SetText(s)
+        DUI.Motion.Roll(f.free, s)   -- free slots roll as loot comes in and goes
     else
-        f.free:SetText(string.format("%d / %d", free, total))
+        DUI.Motion.Roll(f.free, string.format("%d / %d", free, total))
     end
     local role = "pop"   -- free slots use the accent, read at paint time
     if bag and type(free) == "number" then
@@ -1573,6 +1578,7 @@ local function registerEvents()
         end
     end)
     DUI.RegisterEvent("BAG_UPDATE_COOLDOWN", soon(fillCooldowns))
+    DUI.RegisterEvent("ITEM_DATA_LOAD_RESULT", function(_, itemID) ns.Items.Loaded(itemID) end)
     -- The junk coin follows the vendor's window, read a frame later so the
     -- window has opened or closed by then.
     local junkAgain = soon(function()
@@ -1675,6 +1681,12 @@ function ns.Build(mod)
     ns.module = mod
     DUI.SafeCall(ns.UpgradeBank, DUI.DB.Active())
     if not mod.db.enabled then return end
+    -- How many currencies the footer has room for: the character window's
+    -- "Show in the backpack" switch stops there, as the game's does for its bag.
+    DUI.BagCurrencyMax = ns.Currency.MAX
+    -- Another window shows an item in the bag (the profession window's See in bag,
+    -- the game's reagent menu on a controller): the bag opens with its name searched.
+    DUI.BagsShowItem = function(name) ns.OpenClose.ShowItem(name) end
     DUI.AfterCombat(function()
         local f = bagWindow()
         if ns.Slots then ns.Slots.Create(f) end

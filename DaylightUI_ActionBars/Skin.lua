@@ -68,7 +68,9 @@ function Skin.BorderPx(L)
 end
 
 -- Applies a look's border style to a shell's options (Border style, Corners, Shadow).
--- Returns true when it changed anything.
+-- Returns true when it changed anything. The border is always solid: the look's own
+-- Border style decides whether there is one (None draws none), not General's Border
+-- opacity, which once left square buttons with no border while a shape's ring showed.
 function Skin.StyleShellOpts(o, L)
     local shaped = Skin.ShapeOf(L) ~= nil
     local flat, none = L.borderStyle == "flat" or shaped, L.borderStyle == "none" or shaped
@@ -76,8 +78,9 @@ function Skin.StyleShellOpts(o, L)
     local corner = (L.corners == "square" or shaped) and 0 or nil
     local noBack = shaped or nil
     if o.flat == flat and o.noBorder == none and o.shadowAlpha == shadow and o.cornerPx == corner
-        and o.noBackground == noBack then return false end
+        and o.noBackground == noBack and o.borderAlpha == 1 then return false end
     o.flat, o.noBorder, o.shadowAlpha, o.cornerPx, o.noBackground = flat, none, shadow, corner, noBack
+    o.borderAlpha = 1
     return true
 end
 
@@ -177,7 +180,8 @@ end
 -- A shape's border and band colors (nil = the shell's own).
 function Skin.PaintShape(st, border, band)
     if not st.shape then return end
-    local b, n = border or Style.BORDER, band or Style.BAND
+    local rb, rn = Style.RestColorsOf(nil, true)   -- General's Border color at rest
+    local b, n = border or rb, band or rn
     st.shapeOuter:SetVertexColor(b[1], b[2], b[3], 1)
     st.shapeBand:SetVertexColor(n[1], n[2], n[3], 1)
 end
@@ -479,6 +483,10 @@ local function specialOf(btn)
     if tex and tex:IsShown() then return tex end
 end
 function Skin.SetPet(btn) petButtons[btn] = true end
+-- A game button with no action slot that can still stand for nothing (the totem
+-- pick list's "no totem"): test(btn) is true while it's empty.
+local emptyTests = setmetatable({}, { __mode = "k" })
+function Skin.SetEmptyTest(btn, test) emptyTests[btn] = test end
 
 -- Which bar a button is on (Bars.DEFS key), for its look; none means the shared one.
 local barOf = setmetatable({}, { __mode = "k" })
@@ -498,6 +506,8 @@ end
 -- a = the button's slot when the caller already has it.
 local function hasAction(btn, a)
     if specialOf(btn) then return true end
+    local test = emptyTests[btn]
+    if test then return not test(btn) end
     if petButtons[btn] and btn.GetID then
         return call(GetPetActionInfo, btn:GetID()) ~= nil
     end
@@ -581,7 +591,9 @@ function Skin.UpdateEmpty(btn, snap)
     -- A controller's crosses keep their shape, since those buttons are always there.
     -- The game hides an empty pet slot itself and shows it only while a pet action is
     -- dragged, so one that shows is a drop target and keeps its see-through backing.
+    -- An empty totem slot is where a totem is picked, so it shows the same way.
     local hidden = empty and Skin.hideEmpty and not padButtons[btn] and not petButtons[btn]
+        and barOf[btn] ~= "totem"
     local back = hidden and 0 or empty and Skin.EMPTY_ALPHA or 1
     local key = (hidden or parts.L.keybind == false) and 0 or 1
     local hl = hidden and 0 or 1
@@ -638,7 +650,10 @@ local function setTint(btn, parts, a, r, g, b, shadeOn)
             if r then icon:SetVertexColor(r, g, b)
             elseif parts.tintR then icon:SetVertexColor(1, 1, 1) end
         end
-        if not specialOf(btn) then icon:SetAlpha(a) end    -- the game keeps that one at 0
+        -- The game keeps a special one at 0. A button standing for nothing shows no picture.
+        local test = emptyTests[btn]
+        if test and test(btn) then icon:SetAlpha(0)
+        elseif not specialOf(btn) then icon:SetAlpha(a) end
     end
     parts.shade:SetAlpha(shadeOn and a or 0)
     parts.tintA, parts.tintR, parts.tintG, parts.tintB = a, r, g, b
@@ -675,11 +690,11 @@ function Skin.UpdateRange(btn, has)
         return Skin.Painted(btn)
     end
     local a0, r0, g0, b0 = parts.tintA, parts.tintR or 1, parts.tintG or 1, parts.tintB or 1
-    local colour = r ~= nil or parts.tintR ~= nil
+    local tinted = r ~= nil or parts.tintR ~= nil
     local r1, g1, b1 = r or 1, g or 1, b or 1
     parts.tweening = true
     DUI.Motion.Tween(parts, 0, 1, DUI.Motion.FAST, function(p)
-        if colour then
+        if tinted then
             setTint(btn, parts, lerp(a0, a, p), lerp(r0, r1, p), lerp(g0, g1, p), lerp(b0, b1, p), shadeOn)
         else
             setTint(btn, parts, lerp(a0, a, p), nil, nil, nil, shadeOn)
@@ -829,8 +844,8 @@ local function paintColor(parts, color)
     end
 end
 -- The plain color a state shows as (for the glide's ends).
-local function plainOf(color)
-    if color == Skin.NORMAL then return Style.BORDER end
+local function plainOf(color, parts)
+    if color == Skin.NORMAL then return (Style.RestColors(parts.back)) end
     if color == Skin.STATE.lit then return { Style.Accent() } end
     return color
 end
@@ -842,6 +857,8 @@ function Skin.PaintBorder(btn, parts)
         color, lit, why = parts.pressLit, true, "pressed"
     elseif parts.hover and L.hoverBorder then
         color, lit, why = parts.hoverLit, true, "hover"
+    elseif parts.bookMark then
+        color, lit, why = Skin.STATE.lit, true, "mark"
     elseif parts.formOn then
         color, lit, why = L.checked == "custom" and L.checkedColor or Skin.STATE.lit, true, "form"
     elseif L.checkedBorder and activeOf[btn] then
@@ -862,7 +879,7 @@ function Skin.PaintBorder(btn, parts)
         paintColor(parts, color)
         return Skin.Painted(btn)
     end
-    local a, b = plainOf(was), plainOf(color)
+    local a, b = plainOf(was, parts), plainOf(color, parts)
     DUI.Motion.Tween(parts.back, 0, 1, DUI.Motion.FAST, function(p)
         local c = { lerp(a[1], b[1], p), lerp(a[2], b[2], p), lerp(a[3], b[3], p) }
         local band = { c[1] * 0.45, c[2] * 0.45, c[3] * 0.45 }
@@ -903,6 +920,36 @@ function Skin.ModeColor(mode, own)
 end
 
 function Skin.GetParts(btn) return skinned[btn] end
+
+-- A spell hovered in the spellbook or talents (core Book, "BookSpellHover")
+-- lights every button of ours holding it, as the game's book marks its own bars
+-- (UpdateOnBarHighlightMarksBySpell: the slots C_ActionBar.FindSpellActionButtons
+-- names). Only the border's color changes: no button is shown, hidden or moved,
+-- so a drag from the book onto a bar is never disturbed.
+local marked = {}
+function Skin.MarkSpell(spellID)
+    for btn in pairs(marked) do
+        marked[btn] = nil
+        local parts = skinned[btn]
+        if parts and parts.bookMark then
+            parts.bookMark = nil
+            Skin.PaintBorder(btn, parts)
+        end
+    end
+    if type(spellID) ~= "number" or DUI.IsSecret(spellID) or not ns.Buttons
+        or type(C_ActionBar) ~= "table" or type(C_ActionBar.FindSpellActionButtons) ~= "function" then return end
+    local slots = C_ActionBar.FindSpellActionButtons(spellID)
+    for _, slot in ipairs(type(slots) == "table" and slots or {}) do
+        for _, btn in ipairs(ns.Buttons.On(slot) or {}) do
+            local parts = skinned[btn]
+            if parts then
+                marked[btn], parts.bookMark = true, true
+                Skin.PaintBorder(btn, parts)
+            end
+        end
+    end
+end
+DUI.On("BookSpellHover", function(spellID) Skin.MarkSpell(spellID) end)
 
 -- Plugins (DaylightUI.API's Paint, kind "actionbutton"). Only the buttons of
 -- bars 1-8 are reported; the game's stance and pet buttons it dresses are not.

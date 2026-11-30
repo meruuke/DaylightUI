@@ -23,7 +23,7 @@ List.TOP = 76         -- height of search and chips
 List.SEARCH_Y = 10    -- search row (Rarity colors beside it)
 List.CHIPS_Y = 46     -- chip row (a second row below when Slot doesn't fit)
 List.EVENTS = { "TRADE_SKILL_LIST_UPDATE", "BAG_UPDATE_DELAYED", "NEW_RECIPE_LEARNED", "GET_ITEM_INFO_RECEIVED",
-    "TRADE_SKILL_FAVORITES_CHANGED", "TRACKED_RECIPE_UPDATE" }
+    "TRADE_SKILL_FAVORITES_CHANGED", "TRACKED_RECIPE_UPDATE", "PLAYER_TALENT_UPDATE" }
 List.ITEM_WAIT = 0.2  -- s to let item info settle before re-reading the list
 
 
@@ -108,12 +108,44 @@ local function byProfit(list)
     end)
 end
 
+-- The search, read the game's way (Professions.OnRecipeListSearchTextChanged): "~N"
+-- is the made item's level N give or take 2, "A-B" or a lone number a level range;
+-- anything else a word in the recipe's name or one of its materials' names.
+function List.ParseSearch(text)
+    if type(text) ~= "string" or text == "" then return nil end
+    local approx = text:match("^~(%d+)")
+    local lo, hi
+    if approx then
+        lo, hi = tonumber(approx) - 2, tonumber(approx) + 2
+    else
+        local a, b = text:match("^(%d+)%s*-*%s*(%d*)$")
+        if a then lo, hi = tonumber(a), tonumber(b ~= "" and b or a) end
+    end
+    if lo then
+        lo = math.max(1, math.min(10000, lo))
+        hi = math.max(1, math.min(10000, math.max(lo, hi)))
+        return { lo = lo, hi = hi }
+    end
+    return { word = string.lower(text) }
+end
+
+function List.Matches(recipe, want)
+    if want.lo then
+        local level = ns.Data.OutputLevel(recipe.id)
+        return level ~= nil and level >= want.lo and level <= want.hi
+    end
+    if string.find(string.lower(recipe.name), want.word, 1, true) then return true end
+    for _, m in ipairs(recipe.mats or {}) do
+        if m.name and string.find(string.lower(m.name), want.word, 1, true) then return true end
+    end
+    return false
+end
+
 local function keep(recipe)
     if List.chipOn.skill and not ns.Data.SkillsUp(recipe) then return false end
     if List.chipOn.mats and not ns.Data.CanMake(recipe) then return false end
     if List.slot and not (List.inSlot and List.inSlot[recipe.id]) then return false end
-    local want = List.filter
-    if want and not string.find(string.lower(recipe.name), want, 1, true) then return false end
+    if List.filter and not List.Matches(recipe, List.filter) then return false end
     return true
 end
 
@@ -127,6 +159,12 @@ local function tooltip(b)
         GameTooltip:SetRecipeResultItem(r.id)
     elseif r.link and type(GameTooltip.SetHyperlink) == "function" then
         GameTooltip:SetHyperlink(r.link)
+    end
+    -- A recipe the game won't let you make says why (the game's lock icon).
+    if r.disabled and r.disabledWhy then
+        DUI.Tips.Clear()
+        DUI.Tips.Text(r.disabledWhy, Style.INK.BAD)
+        DUI.Tips.Flush(GameTooltip)
     end
     GameTooltip:Show()
     return ns.Data.ResultLink(r)   -- Shift compares the made item
@@ -148,9 +186,16 @@ function List.Menu(b)
         keys[#keys + 1] = "track"
         values.track = T.Is(r.id) and (PROFESSIONS_UNTRACK_RECIPE or L["Untrack"]) or (PROFESSIONS_TRACK_RECIPE or L["Track Recipe"])
     end
+    -- A controller has no Shift: its menu shares the recipe too (the game's Y).
+    if DUI.Pad and DUI.Pad.On() then
+        keys[#keys + 1] = "share"
+        values.share = SOCIAL_SHARE_TEXT or L["Share"]
+    end
     if #keys == 0 then return end
     DUI.Widgets.OpenMenu(b, keys, values, nil, function(k)
-        if k == "favorite" then List.Favorite(r, not r.favorite) else T.Set(r.id, not T.Is(r.id)) end
+        if k == "favorite" then List.Favorite(r, not r.favorite)
+        elseif k == "share" then DUI.Pad.Share(ns.Data.RecipeLink(r), b)
+        else T.Set(r.id, not T.Is(r.id)) end
     end, nil, { atCursor = true })
 end
 
@@ -362,14 +407,20 @@ function List.First()
 end
 
 function List.Search(text)
-    List.filter = (type(text) == "string" and text ~= "") and string.lower(text) or nil
+    List.filter = List.ParseSearch(text)
     List.Render(List.pane)
 end
 
-local function chip(pane, key, text, x)
+-- Put words in the search box (a material Shift-clicked), searching at once.
+function List.SearchFor(text)
+    local box = List.pane and List.pane.search
+    if box then box:SetText(text) end
+    List.Search(text)
+end
+
+local function chip(pane, key, text)
     local b = DUI.Widgets.Chip(pane, text)
     b.FitWidth()
-    b:SetPoint("TOPLEFT", pane, "TOPLEFT", x, -List.CHIPS_Y)
     b:SetScript("OnClick", function(self)
         List.chipOn[key] = not List.chipOn[key]
         self.SetOn(List.chipOn[key])
@@ -401,15 +452,15 @@ end
 -- The list side of the page (pane: a frame on the page's left, List.W wide).
 function List.Build(pane)
     List.pane = pane
-    local box = DUI.Widgets.Input(pane, { search = true, hint = SEARCH or L["Search"],
+    local box = DUI.Widgets.Input(pane, { search = true, itemNames = true, hint = SEARCH or L["Search"],
         onChange = function(t) List.Search(t) end })
     pane.rarity = rarityChip(pane)
     box:SetPoint("TOPLEFT", pane, "TOPLEFT", List.EDGE, -List.SEARCH_Y)
     box:SetPoint("RIGHT", pane.rarity, "LEFT", -DUI.Widgets.CHIP_GAP, 0)
     pane.search = box
-    pane.skill = chip(pane, "skill", L["Skill-ups"], List.EDGE)
-    pane.mats = chip(pane, "mats", L["Have materials"], List.EDGE + pane.skill:GetWidth() + DUI.Widgets.CHIP_GAP)
-    pane.profit = chip(pane, "profit", L["Profit"], List.EDGE + pane.skill:GetWidth() + pane.mats:GetWidth() + 2 * DUI.Widgets.CHIP_GAP)
+    pane.skill = chip(pane, "skill", L["Skill-ups"])
+    pane.mats = chip(pane, "mats", L["Have materials"])
+    pane.profit = chip(pane, "profit", L["Profit"])
     pane.profit:HookScript("OnEnter", function(self)
         DUI.Widgets.Tooltip(self, L["Profit"], L["Puts the recipes that earn the most first, from the prices the Auction House has shown you."])
     end)
@@ -424,6 +475,7 @@ function List.Build(pane)
     pane.note:SetPoint("CENTER", pane, "CENTER", 0, 0)
     Style.InkText(pane.note, "LABEL")   -- empty-list text
     pane.note:Hide()
+    List.LayoutChips(pane)
     for _, e in ipairs(List.EVENTS) do
         -- Item info arrives (GET_ITEM_INFO_RECEIVED fires for any item, often many in a row):
         -- read once things settle.
@@ -433,27 +485,28 @@ end
 
 -- Slot chip: a menu for one slot or all
 
--- Next to the other chips, or on its own row when it doesn't fit (the list starts
--- lower then).
+-- The chips run left to right and wrap to another row when the next one doesn't
+-- fit the list's width (longer words in other languages, Profit and Slot both
+-- shown); the list starts under the last row.
 function List.LayoutChips(pane)
-    local b = pane.slot
-    local top = List.TOP
-    if b:IsShown() then
-        b.FitWidth()
-        local x = List.EDGE + pane.skill:GetWidth() + pane.mats:GetWidth() + 2 * DUI.Widgets.CHIP_GAP
-        if pane.profit:IsShown() then x = x + pane.profit:GetWidth() + DUI.Widgets.CHIP_GAP end
-        local w = pane:GetWidth()
-        if type(w) ~= "number" or w <= 0 then w = List.W end
-        b:ClearAllPoints()
-        if x + b:GetWidth() <= w - List.EDGE then
-            b:SetPoint("TOPLEFT", pane, "TOPLEFT", x, -List.CHIPS_Y)
-        else
-            b:SetPoint("TOPLEFT", pane, "TOPLEFT", List.EDGE, -(List.CHIPS_Y + DUI.Widgets.CHIP_HEIGHT + DUI.Widgets.CHIP_GAP))
-            top = top + DUI.Widgets.CHIP_HEIGHT + DUI.Widgets.CHIP_GAP
+    local W = DUI.Widgets
+    local w = pane:GetWidth()
+    if type(w) ~= "number" or w <= 0 then w = List.W end
+    local x, row = List.EDGE, 0
+    for _, b in ipairs({ pane.skill, pane.mats, pane.profit, pane.slot }) do
+        if b:IsShown() then
+            b.FitWidth()
+            local bw = b:GetWidth()
+            if x > List.EDGE and x + bw > w - List.EDGE then
+                x, row = List.EDGE, row + 1
+            end
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT", pane, "TOPLEFT", x, -(List.CHIPS_Y + row * (W.CHIP_HEIGHT + W.CHIP_GAP)))
+            x = x + bw + W.CHIP_GAP
         end
     end
     local sf = pane.stack.scroll
-    sf:SetPoint("TOPLEFT", pane, "TOPLEFT", Win.Parts.EDGE, -top)
+    sf:SetPoint("TOPLEFT", pane, "TOPLEFT", Win.Parts.EDGE, -(List.TOP + row * (W.CHIP_HEIGHT + W.CHIP_GAP)))
 end
 
 local function paintSlot(pane)

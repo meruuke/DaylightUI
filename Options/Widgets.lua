@@ -52,6 +52,23 @@ function W.EaseShown(region, on, instant)
     region:SetShown(on)
 end
 
+-- Tab moves to the next box in boxes and Shift-Tab to the one before, round
+-- the ends, as the game's forms do. A hidden box, or one skip(box) says to pass
+-- (on its way out), is jumped over.
+function W.TabOrder(boxes, skip)
+    local function usable(b) return b:IsShown() and not (skip and skip(b)) end
+    for i, e in ipairs(boxes) do
+        e:SetScript("OnTabPressed", function()
+            local step = (IsShiftKeyDown and IsShiftKeyDown()) and -1 or 1
+            local n = #boxes
+            for k = 1, n - 1 do
+                local b = boxes[(i - 1 + step * k) % n + 1]
+                if usable(b) then b:SetFocus(); return end
+            end
+        end)
+    end
+end
+
 -- Money as coin icons with the digits in INK.MONEY. opts.pad zero-pads
 -- silver and copper once a higher coin shows ("1g 05s 09c"), opts.color =
 -- false leaves the digits uncolored. Returns "" for secrets and non-numbers.
@@ -406,13 +423,10 @@ function W.MenuButton(parent, text, h)
     b.text:SetPoint("LEFT", b, "LEFT", 12, 0)
     b.text:SetJustifyH("LEFT")
     function b.SetLabel(words, min)
-        local was = b.text:GetText()
-        b.text:SetText(words or "")
+        DUI.Motion.Swap(b.text, words)   -- written at once, so the width below fits the new words
         local w = b.text:GetStringWidth()
         if type(w) ~= "number" then w = 60 end
         b:SetWidth(math.max(min or W.MENU_BUTTON_MIN, math.ceil(w) + 12 + 10 + 10 + 8))
-        local M = DUI.Motion
-        if M and was and was ~= "" and was ~= words and b:IsVisible() then M.Fade(b.text, 0, 1, M.FAST) end
     end
     b.SetLabel(text)
     return b
@@ -467,7 +481,24 @@ function W.ButtonLook(b, s, text, quiet)
         if s.down and not s.off then vertical(s.fill, BTN.fillBottom, BTN.fillTop)
         else vertical(s.fill, BTN.fillTop, BTN.fillBottom) end
         s.lit:SetShown(not s.down)
-        if s.text then s.text:SetAlpha(s.off and 0.45 or 1) end
+        if s.text then
+            -- Off reads gray whatever its own color is (a green Post went on
+            -- looking ready while it waited); its color comes back when it's on.
+            if s.off and not s.onColor then
+                s.onColor = { s.text:GetTextColor() }
+                W.TextColor(s.text, Style.INK.OFF)
+            elseif not s.off and s.onColor then
+                local c = s.onColor
+                s.onColor = nil
+                -- a caller that recolored it meanwhile keeps its own color
+                local r, g, bl = s.text:GetTextColor()
+                local off = Style.INK.OFF
+                if math.abs(r - off[1]) + math.abs(g - off[2]) + math.abs(bl - off[3]) < 0.01 then
+                    s.text:SetTextColor(c[1], c[2], c[3], c[4])
+                end
+            end
+            s.text:SetAlpha(s.off and 0.7 or 1)
+        end
     end
     -- Mouse entered or left. Callers with their own OnEnter call this.
     function s.Hover(on)
@@ -488,6 +519,16 @@ function W.ButtonLook(b, s, text, quiet)
     return s
 end
 
+-- A button's text color. While the button is off it stays gray and this
+-- color waits until it's on again.
+function W.ButtonInk(b, c)
+    if b.off and b.onColor then
+        b.onColor = { c[1], c[2], c[3], c[4] or 1 }
+    else
+        W.TextColor(b.text, c)
+    end
+end
+
 -- The same look on a button from a game template whose OnClick belongs to the
 -- game (the bank's Buy tab). Sets the mouse and size scripts, never OnClick.
 function W.DressButton(b, text)
@@ -506,7 +547,7 @@ function W.DressButton(b, text)
     function b.SetActive(on)
         b.active = on
         b.Light(b:IsMouseOver() == true)
-        W.TextColor(b.text, on and C.value or BTN.text)
+        W.ButtonInk(b, on and C.value or BTN.text)
     end
     -- Off: dimmed and ignores clicks.
     function b.SetOff(on)
@@ -564,17 +605,59 @@ local function glowSide(b, d)
     return 4, d
 end
 
+-- How far in each corner sits (an angled end): top left, top right, bottom
+-- right, bottom left.
+local function glowCuts(b)
+    return b.glowCutTL or 0, b.glowCutTR or 0, b.glowCut or 0, b.glowCutBL or 0
+end
+
+-- How round each corner is (shape.round): the radius of the curve the band runs
+-- outside of, 0 for a square or angled corner. Top left, top right, bottom
+-- right, bottom left, as glowCuts.
+local NO_ROUND = {}
+local function glowRound(b)
+    local r = b.glowRound or NO_ROUND
+    return r.tl or 0, r.tr or 0, r.br or 0, r.bl or 0
+end
+
+-- A point past a rounded corner is pulled onto the band's own curve (radius r
+-- round the corner's center plus half the band), so a light turns the corner
+-- the way the outline does instead of through its square.
+local function glowBend(b, x, y)
+    local i, T, w, h = b.glowInset, b.glowThick, b.glowW, b.glowH
+    local tl, tr, br, bl = glowRound(b)
+    for k = 1, 4 do
+        local r = k == 1 and tl or k == 2 and tr or k == 3 and br or bl
+        if r > 0 then
+            local left, top = k == 1 or k == 4, k == 1 or k == 2
+            local cx = left and (i + T + r) or (i + w - T - r)
+            local cy = top and -(i + T + r) or -(i + h - T - r)
+            local dx, dy = x - cx, y - cy
+            if (left and dx < 0 or not left and dx > 0) and (top and dy > 0 or not top and dy < 0) then
+                local d = math.sqrt(dx * dx + dy * dy)
+                if d > 0 then
+                    local s = (r + T / 2) / d
+                    return cx + dx * s, cy + dy * s
+                end
+            end
+        end
+    end
+    return x, y
+end
+
 -- The middle of the band at a distance round it.
 local function glowPoint(b, d)
-    local i, T, w, h, cut, L = b.glowInset, b.glowThick, b.glowW, b.glowH, b.glowCut, b.glowLen
+    local i, T, w, h, L = b.glowInset, b.glowThick, b.glowW, b.glowH, b.glowLen
+    local tl, tr, br, bl = glowCuts(b)
     local side, along = glowSide(b, d % b.glowAround)
-    if side == 1 then return i + along, -(i + T / 2) end
+    if side == 1 then return glowBend(b, i + tl + along, -(i + T / 2)) end
     if side == 2 then
         local s = along / L[2]
-        return i + w - cut * s - T / 2, -(i + h * s)
+        return glowBend(b, i + w - (tr + (br - tr) * s) - T / 2, -(i + h * s))
     end
-    if side == 3 then return i + w - cut - along, -(i + h - T / 2) end
-    return i + T / 2, -(i + h - along)
+    if side == 3 then return glowBend(b, i + w - br - along, -(i + h - T / 2)) end
+    local s = along / L[4]
+    return glowBend(b, i + bl + (tl - bl) * s + T / 2, -(i + h - h * s))
 end
 
 -- Textures come from two pools made as needed and reused every frame: soft dots
@@ -615,21 +698,58 @@ end
 -- A strip on one side from p0 to p1 along it, alpha a0 and color c0 at p0 running
 -- to a1 and c1 at p1. Its two colors are kept on the texture and refilled, so a
 -- frame makes no new tables.
+local cutA, cutB = { 0, 0, 0 }, { 0, 0, 0 }
 local function glowPiece(b, side, p0, p1, a0, a1, c0, c1)
+    local T, L = b.glowThick, b.glowLen[side]
+    local q0, q1 = p0, p1
+    -- A strip stops where a rounded corner's curve begins: a straight strip there
+    -- would draw the corner square, outside the shape it runs round.
+    if b.glowRound then
+        local tl, tr, br, bl = glowRound(b)
+        local from = side == 1 and tl or side == 2 and tr or side == 3 and br or bl
+        local to = side == 1 and tr or side == 2 and br or side == 3 and bl or tl
+        if from > 0 then q0 = math.max(q0, T + from) end
+        if to > 0 then q1 = math.min(q1, L - T - to) end
+    end
+    -- The top and bottom strips cover the corners, so a side strip stops a
+    -- strip's width short of them: the lights are added together, and both
+    -- strips there drew a brighter square in each corner.
+    if (side == 2 or side == 4) and b.glowH and b.glowH > 0 then
+        local trim = T * L / b.glowH
+        q0, q1 = math.max(q0, trim), math.min(q1, L - trim)
+    end
+    if q0 ~= p0 or q1 ~= p1 then
+        if q1 - q0 < 0.5 then return end
+        local f0, f1 = (q0 - p0) / (p1 - p0), (q1 - p0) / (p1 - p0)
+        for k = 1, 3 do
+            local from, to = c0[k], c1[k]
+            cutA[k] = from + (to - from) * f0
+            cutB[k] = from + (to - from) * f1
+        end
+        a0, a1 = a0 + (a1 - a0) * f0, a0 + (a1 - a0) * f1
+        c0, c1, p0, p1 = cutA, cutB, q0, q1
+    end
     if p1 - p0 < 0.5 or (a0 <= 0.01 and a1 <= 0.01) then return end
     local tex = glowTex(b, b.glowStrips)
-    local i, T, w, h, cut = b.glowInset, b.glowThick, b.glowW, b.glowH, b.glowCut
+    local i, T, w, h = b.glowInset, b.glowThick, b.glowW, b.glowH
+    local tl, tr, br, bl = glowCuts(b)
     local len, x, y, lean = p1 - p0, 0, 0, 0
     local horiz = side == 1 or side == 3
-    if side == 1 then x, y = i + p0, -i
+    if side == 1 then x, y = i + tl + p0, -i
     elseif side == 2 then
         -- The right side may lean with an angled end: walk it as a share of its height.
         local L = b.glowLen[2]
         local f0, f1 = p0 / L, p1 / L
-        x, y = i + w - T - cut * f0, -(i + h * f0)
-        len, lean = h * (f1 - f0), cut * (f1 - f0)
-    elseif side == 3 then x, y = i + w - cut - p1, -(i + h - T)
-    else x, y = i, -(i + h - p1) end
+        x, y = i + w - T - (tr + (br - tr) * f0), -(i + h * f0)
+        len, lean = h * (f1 - f0), (br - tr) * (f1 - f0)
+    elseif side == 3 then x, y = i + w - br - p1, -(i + h - T)
+    else
+        -- The left side too, walked from the bottom up: the piece's top is at p1.
+        local L = b.glowLen[4]
+        local f0, f1 = p0 / L, p1 / L
+        x, y = i + bl + (tl - bl) * f1, -(i + h - h * f1)
+        len, lean = h * (f1 - f0), (tl - bl) * (f1 - f0)
+    end
     tex:ClearAllPoints()
     tex:SetPoint("TOPLEFT", b.glowFrame or b, "TOPLEFT", x, y)
     if horiz then tex:SetSize(len, T) else tex:SetSize(T, len) end
@@ -812,12 +932,14 @@ local function glowPlace(b)
         b.glowThick = math.max(b.glowMinThick or 1, short * sc.thick)
         b.glowSize = short * sc.size
     end
-    local i, T, cut = b.glowInset, b.glowThick, b.glowCut or 0
+    local i, T = b.glowInset, b.glowThick
+    local tl, tr, br, bl = glowCuts(b)
     w, h = w - 2 * i, h - 2 * i
-    if w <= T + cut or h <= T then return end
-    b.glowW, b.glowH, b.glowCut = w, h, cut
+    if w <= T + math.max(tl + tr, br + bl) or h <= T then return end
+    b.glowW, b.glowH = w, h
     local L = b.glowLen
-    L[1], L[2], L[3], L[4] = w, math.sqrt(h * h + cut * cut), w - cut, h
+    L[1], L[2], L[3] = w - tl - tr, math.sqrt(h * h + (br - tr) ^ 2), w - br - bl
+    L[4] = math.sqrt(h * h + (tl - bl) ^ 2)
     b.glowAround = L[1] + L[2] + L[3] + L[4]
     local lo, hi, size = b.glowColors[1], b.glowColors[2], b.glowSize or W.GLOW.size
     local added = ADDED[b.glowStyle]
@@ -841,7 +963,11 @@ end
 
 local function glowFadeTo(b, to, dur, done)
     local M = DUI.Motion
-    local function step(v) b.glowFade = v; glowPlace(b) end
+    -- A fade still running when the glow stops must not draw the lights again.
+    local function step(v)
+        b.glowFade = v
+        if b.glowDriver:IsShown() then glowPlace(b) end
+    end
     if M then M.Tween(b.glowDots, b.glowFade, to, dur, step, done)
     else step(to); if done then done() end end
 end
@@ -872,7 +998,11 @@ end
 
 local function glowShow(b, live)
     b.glowDriver:SetShown(live == true)
-    if not live then glowHideRest(b) end
+    if not live then
+        -- End a hover fade left running, or it would leave the lights frozen.
+        if DUI.Motion then DUI.Motion.Tween(b.glowDots, b.glowFade, b.glowFade, 0) end
+        glowHideRest(b)
+    end
 end
 
 function W.Glow(b)
@@ -897,6 +1027,9 @@ end
 --   style   one of W.GLOW_STYLES (circle when left out)
 --   frame   what they run round; inset  in from its edges (negative = outside it)
 --   thick   how wide a strip is; cut  how far in the lower right corner sits
+--           (or cuts = { tl, tr, br, bl }, each corner in from its side)
+--   round   { tl, tr, br, bl }: a rounded corner's radius, so lights turn it on
+--           the curve and no strip draws the corner square
 --   size    a light's size; scale  { size, thick } as shares of the frame's
 --           short side instead, following it as it resizes (thick is then the least)
 --   lo, hi  the two colors (default: the accent's ends)
@@ -923,7 +1056,13 @@ function W.GlowAround(host, on, shape)
     host.glowFrame = shape.frame or host.glowFrame
     host.glowInset = shape.inset or host.glowInset
     host.glowThick = shape.thick or host.glowThick
-    host.glowCut = shape.cut or 0
+    -- cut: how far in the bottom right corner sits; cuts = { tl, tr, br, bl } sets
+    -- every corner (both ends angled, either way).
+    local cuts = type(shape.cuts) == "table" and shape.cuts or nil
+    host.glowCut = (cuts and cuts.br) or shape.cut or 0
+    host.glowCutTL, host.glowCutTR, host.glowCutBL = cuts and cuts.tl or 0, cuts and cuts.tr or 0, cuts and cuts.bl or 0
+    -- round = { tl, tr, br, bl }: each corner's curve radius, read every frame.
+    host.glowRound = type(shape.round) == "table" and shape.round or nil
     host.glowSize = shape.size
     -- scale = { size, thick }: a light's size and a strip's width as shares of
     -- the frame's short side, read every frame.
@@ -978,7 +1117,7 @@ function W.Link(parent, size, opts)
         if M then M.Tween(b.line, at, on and 1 or 0, M.FAST, draw) else draw(on and 1 or 0) end
     end
     function b.SetLabel(text)
-        b.text:SetText(text or "")
+        DUI.Motion.Swap(b.text, text)
         local w = b.text:GetStringWidth()
         b:SetWidth(type(w) == "number" and w > 0 and w or 200)
     end
@@ -1130,7 +1269,7 @@ function W.PadRow(row)
         row.Leave()
     end
     function row.OnSmartNavClick()
-        if row.padA and not row.disabled then row.padA() end
+        if row.padA and not row.disabled and not row.leaving then row.padA() end
     end
     padMarks(row)
 end
@@ -1232,7 +1371,8 @@ end
 -- Tan at rest, accent on hover, a small bump when pressed, click sound and
 -- tooltip. icon is a Media file, tip is text or a function returning text,
 -- size is the hit box (W.ICON_BUTTON, icon drawn at 14). b.SetIcon(file)
--- swaps the icon, e.g. the lock's open and closed states.
+-- swaps the icon, e.g. the lock's open and closed states. b.SetOff(on) dims it
+-- and ignores clicks; its tooltip still shows, to say why.
 -- desc is an optional line under the name (text or a function); a tip function
 -- may also return it as a second value.
 W.ICON_BUTTON, W.ICON_BUTTON_ICON = 20, 14
@@ -1248,6 +1388,11 @@ function W.IconButton(parent, icon, tip, onClick, size, desc)
     b.over = 0
     local function paint(p)
         b.over = p
+        if b.off then
+            local c = Style.INK.OFF
+            b.icon:SetVertexColor(c[1], c[2], c[3], 1)
+            return
+        end
         local lo, r, g, bl = Style.INK.LABEL, Style.Accent()
         b.icon:SetVertexColor(lo[1] + (r - lo[1]) * p, lo[2] + (g - lo[2]) * p, lo[3] + (bl - lo[3]) * p, 1)
     end
@@ -1266,7 +1411,10 @@ function W.IconButton(parent, icon, tip, onClick, size, desc)
             if mine ~= token or not self:IsMouseOver() then return end
             local words, more
             if type(tip) == "function" then words, more = tip() else words = tip end
-            if more == nil then more = type(desc) == "function" and desc() or desc end
+            if more == nil then
+                -- a description function may have nothing to say: keep that nil, not the function
+                if type(desc) == "function" then more = desc() else more = desc end
+            end
             if words and GameTooltip then
                 GameTooltip:SetOwner(self, "ANCHOR_TOP")
                 DUI.Tips.Clear()
@@ -1282,9 +1430,15 @@ function W.IconButton(parent, icon, tip, onClick, size, desc)
         token = token + 1
         if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
     end)
-    b:SetScript("OnMouseDown", function() DUI.Motion.Bump(b.icon, 0.85) end)
-    b:SetScript("OnClick", function(self, button) if onClick then onClick(self, button) end end)
-    b:SetScript("PostClick", function() if DUI.Sound then DUI.Sound.Play("click") end end)
+    b:SetScript("OnMouseDown", function() if not b.off then DUI.Motion.Bump(b.icon, 0.85) end end)
+    b:SetScript("OnClick", function(self, button) if onClick and not b.off then onClick(self, button) end end)
+    b:SetScript("PostClick", function() if DUI.Sound and not b.off then DUI.Sound.Play("click") end end)
+    function b.SetOff(on)
+        on = on == true
+        if b.off == on then return end
+        b.off = on
+        paint(b.over)
+    end
     paint(0)
     return b
 end
@@ -1521,7 +1675,34 @@ function W.Input(parent, opts)
     e:SetScript("OnEscapePressed", function(self)
         if opts.search and (self:GetText() or "") ~= "" then self:SetText("") else self:ClearFocus() end
     end)
+    if opts.itemNames then W.TakeItemNames(e) end
     return e
+end
+
+-- A box that takes an item's name when one is Shift-clicked while it has the
+-- focus, the way the game's profession search does (ChatFrameUtil.InsertLink checks
+-- its own box first). The game only knows its own box, so Daylight UI follows
+-- HandleModifiedItemClick, which every item click (bags, chat, our lists) goes
+-- through, with a post-hook: the game's click runs first and untouched.
+local nameBoxes
+function W.TakeItemNames(box)
+    if not nameBoxes then
+        nameBoxes = {}
+        if type(HandleModifiedItemClick) == "function" then
+            hooksecurefunc("HandleModifiedItemClick", function(link)
+                if type(link) ~= "string" or DUI.IsSecret(link) or not string.find(link, "item:", 1, true) then return end
+                if not (type(IsModifiedClick) == "function" and IsModifiedClick("CHATLINK")) then return end
+                for b in pairs(nameBoxes) do
+                    if b:IsVisible() and b:HasFocus() then
+                        local name = C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(link)
+                        if type(name) == "string" and not DUI.IsSecret(name) then b:SetText(name) end
+                        return
+                    end
+                end
+            end)
+        end
+    end
+    nameBoxes[box] = true
 end
 
 -- An amount of money to type: gold, silver and copper boxes in a row, each with
@@ -1546,8 +1727,8 @@ function W.Coins(parent, opts)
         x = x + w + W.COINS.gap
         c[key], boxes[i] = e, e
     end
-    for i, e in ipairs(boxes) do
-        e:SetScript("OnTabPressed", function() boxes[i % #boxes + 1]:SetFocus() end)
+    W.TabOrder(boxes)
+    for _, e in ipairs(boxes) do
         if opts.onEnter then e:SetScript("OnEnterPressed", function() opts.onEnter() end) end
         if opts.onEscape then e:SetScript("OnEscapePressed", function() opts.onEscape() end) end
     end
@@ -1738,35 +1919,79 @@ function W.TabLook(b, s, text, opts)
     opts = opts or {}
     s.text = text
     local inset = opts.inset or 0
+    -- Where the line rests (it draws nothing). The line itself sits on it, and
+    -- leaves it only while it travels from another tab or grows in.
+    s.lineRest = b:CreateTexture(nil, "ARTWORK")
+    s.lineRest:SetHeight(2)
+    s.lineRest:SetAlpha(0)
+    if opts.under then s.lineRest:SetPoint("TOP", text, "BOTTOM", 0, -opts.under)
+    else s.lineRest:SetPoint("BOTTOM", b, "BOTTOM", inset / 2, 0) end
     s.line = b:CreateTexture(nil, "ARTWORK")
     s.line:SetTexture(WHITE)
-    s.line:SetHeight(2)
-    if opts.under then s.line:SetPoint("TOP", text, "BOTTOM", 0, -opts.under)
-    else s.line:SetPoint("BOTTOM", b, "BOTTOM", inset / 2, 0) end
+    s.line:SetAllPoints(s.lineRest)
     s.line:Hide()
+    s.litKey, s.growKey = {}, {}
     local function full() return math.max(0.01, (b:GetWidth() or 0) - inset) end
+    -- s.lit: 0 tan (or white under the mouse), 1 the accent; it eases between on a pick.
     function s.Paint(over)
+        s.over = over
+        local lit = s.lit or 0
         if s.off then Style.InkText(s.text, "OFF")
-        elseif s.picked then Style.InkText(s.text, "pop")
-        else Style.InkText(s.text, over and "VALUE" or "LABEL") end
-        s.line:SetShown(s.picked == true)
+        elseif lit >= 1 then Style.InkText(s.text, "pop")
+        elseif lit <= 0 then Style.InkText(s.text, over and "VALUE" or "LABEL")
+        else
+            local c = Style.INK[over and "VALUE" or "LABEL"]
+            local r, g, bl = Style.Accent()
+            s.text:SetTextColor(c[1] + (r - c[1]) * lit, c[2] + (g - c[2]) * lit, c[3] + (bl - c[3]) * lit, 1)
+        end
         if s.picked then (opts.paintLine or function(t) Style.PaintAccent(t, 1) end)(s.line) end
     end
-    -- animate: grow the line in. Used for player clicks, not refills.
+    local function rest()
+        s.line:ClearAllPoints()
+        s.line:SetAllPoints(s.lineRest)
+    end
+    -- From the middle out, p 0 to 1.
+    local function grow(p)
+        local cut = full() * (1 - p) / 2
+        s.line:ClearAllPoints()
+        s.line:SetPoint("TOPLEFT", s.lineRest, "TOPLEFT", cut, 0)
+        s.line:SetPoint("BOTTOMRIGHT", s.lineRest, "BOTTOMRIGHT", -cut, 0)
+    end
+    -- animate: a player's click. The line stretches over from the tab picked
+    -- before it (Parts.PickWash, the same move as a picked row), or grows in from
+    -- the middle when there was none; the label eases into the accent. Refills
+    -- (animate false) land at once.
     function s.Pick(on, animate)
         local was = s.picked
         s.picked = on and true or nil
-        s.Paint(b:IsMouseOver() == true)
-        if not on then return end
         local M = DUI.Motion
-        if animate and not was and M and M.On() then
-            local w = full()
-            M.Tween(s.line, 0, 1, M.FAST, function(p) s.line:SetWidth(math.max(0.01, w * p)) end)
-        elseif not was then
-            s.line:SetWidth(full())
+        local moving = animate and M and M.On() and b:IsVisible()
+        local to = on and 1 or 0
+        if moving and (s.lit or 0) ~= to then
+            M.Tween(s.litKey, s.lit or 0, to, M.FAST, function(v) s.lit = v; s.Paint(s.over) end)
+        else
+            if M then M.Tween(s.litKey, to, to, 0) end
+            s.lit = to
+        end
+        if s.growing then
+            M.Tween(s.growKey, 1, 1, 0)
+            s.growing = nil
+            rest()
+        end
+        if on then s.lineRest:SetWidth(full()) end
+        s.Paint(b:IsMouseOver() == true)
+        local Parts = DUI.Win and DUI.Win.Parts
+        if not Parts then s.line:SetShown(on == true); return end
+        Parts.PickWash(b, s.line, on == true, s, nil, s.lineRest)
+        if not on or was then return end
+        if not moving then
+            M.StretchLand(s.line)
+        elseif not M.Stretching(s.line) then
+            s.growing = true
+            M.Tween(s.growKey, 0, 1, M.FAST, grow, function() s.growing = nil; rest() end)
         end
     end
-    function s.Fit() if s.picked then s.line:SetWidth(full()) end end
+    function s.Fit() s.lineRest:SetWidth(full()) end
     if not opts.quiet then b:HookScript("OnSizeChanged", s.Fit) end
     return s
 end
@@ -2001,7 +2226,6 @@ function W.PaintBarTexture(bar)
     local fg, bg = Style.SharedBar(W.BAR_SLOT), Style.SharedBack(W.BACK_SLOT)
     if fg and not bar.grain then
         bar.grain = capped(bar, bar:GetStatusBarTexture(), "ARTWORK", 1)
-        bar.grain:SetBlendMode("MOD")
         capSize(bar)
     end
     if bg and not bar.trackGrain then
@@ -2009,8 +2233,19 @@ function W.PaintBarTexture(bar)
         capSize(bar)
     end
     if bar.grain then
-        if fg then bar.grain:SetTexture(fg) end
-        Style.ShowModShading(bar.grain, bar, fg ~= nil)
+        -- Daylight UI's own textures lay their shade copy in a normal blend,
+        -- which keeps the round caps (the client ignores masks on MOD).
+        local shade = Style.ShadeOf(fg)
+        if fg then
+            bar.grain:SetTexture(shade or fg)
+            bar.grain:SetBlendMode(shade and "BLEND" or "MOD")
+        end
+        if shade then
+            Style.DropModShading(bar.grain, bar)
+            bar.grain:Show()
+        else
+            Style.ShowModShading(bar.grain, bar, fg ~= nil)
+        end
     end
     if bar.trackGrain then
         if bg then
@@ -2462,12 +2697,13 @@ function W.Confirm(b, label, func, asking, quick)
     local base = b.Paint
     function b.Paint()
         if base then base() end
+        -- The ask and the label lift through each other (a repaint with the same words moves nothing).
         if b.armed then
-            b.text:SetText(ask.asking or L["Click again"])
+            DUI.Motion.Swap(b.text, ask.asking or L["Click again"])
             W.TextColor(b.text, DUI.Style.INK.WARN)   -- "Click again" in INK.WARN (C.warn is BAD)
         else
             local words = ask.label
-            b.text:SetText(type(words) == "function" and words() or words)
+            DUI.Motion.Swap(b.text, type(words) == "function" and words() or words)
             W.TextColor(b.text, b.active and C.value or BTN.text)
         end
         if b.fit then b.FitWidth(b.fit) end
@@ -3059,6 +3295,7 @@ local function fillRow(r, n)
     -- opts.hints[k]: a quiet info line in the label color, not a choice.
     local hint = opts.hints and opts.hints[k]
     r.key, r.title = k, title or hint
+    DUI.Pad.WhisperOver(r, opts.whisper and opts.whisper[k] or nil, W.CloseMenu)
     local picked
     if opts.checked then picked = not title and opts.checked(k) == true else picked = k == open.current end
     r.check:SetShown(picked and true or false)
@@ -3162,6 +3399,8 @@ end
 --   secure = function(key) -> attributes or nil: on a controller, A on that
 --     row runs this secure action (casting a spell on a bag item), then
 --     onPick(key). A mouse click on it only calls onPick.
+--   whisper = { [key] = who }: a mouse click on that row is the game's own
+--     whisper to who (DUI.Pad.WhisperOver); onPick(key) runs on a controller.
 local cursorSpot
 function W.OpenMenu(owner, keys, values, current, onPick, width, opts)
     if not menu then
@@ -3438,7 +3677,7 @@ function W.dropdown(row, page, item)
         -- shownAs(v) overrides the box text for a value (a General media pick shows
         -- what General is set to, see Registry's MediaPick).
         local name = (item.shownAs and item.shownAs(v)) or values[v] or (DUI.Media and DUI.Media.SharedName(v))
-        b.text:SetText(Options.Text(name or (item.fallback and values[item.fallback]) or ""))
+        DUI.Motion.Swap(b.text, Options.Text(name or (item.fallback and values[item.fallback]) or ""))
     end
     b:SetScript("OnEnter", function()
         W.Tint(b.bg, C.controlHover)
@@ -3958,7 +4197,10 @@ function W.Row(card, page, group, item)
         -- first fill and hidden rows are set at once.
         local first = not row.filled
         row.filled = true
-        W.EaseAlpha(row, disabled and 0.35 or 1, not first and row.disabled ~= disabled)
+        -- A row lifting in or fading out of its card keeps that move (card.Layout).
+        if not (row.lifting or row.leaving) then
+            W.EaseAlpha(row, disabled and 0.35 or 1, not first and row.disabled ~= disabled)
+        end
         row.disabled = disabled
         if row.Update then row.Update() end
         local changed = not disabled and row.reset ~= nil and not Options.IsDefault(page, item)
@@ -4024,26 +4266,133 @@ function W.Card(parent, page, group)
     card.rows = {}
     for _, item in ipairs(group.items) do card.rows[#card.rows + 1] = W.Row(card, page, group, item) end
 
-    -- Places the rows left by the search and hidden(); returns how many.
-    function card.Layout(query)
+    -- Where a row sits, down from the card's top. Its two anchors move together.
+    local function placeRow(row, y)
+        row.drawnY = y
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", card, "TOPLEFT", 0, -y)
+        row:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, -y)
+    end
+    -- A row on its way out: a cover takes its clicks and the D-pad skips it
+    -- (row.leaving) from the first frame, while it fades.
+    local function cover(row, on)
+        row.leaving = on or nil
+        if on and not row.block then
+            row.block = CreateFrame("Frame", nil, row)
+            row.block:SetAllPoints(row)
+            row.block:SetFrameLevel(row:GetFrameLevel() + 30)
+            row.block:EnableMouse(true)
+        end
+        if row.block then row.block:SetShown(on == true) end
+    end
+
+    -- Places the rows left by the search and hidden(); returns how many. With
+    -- ease (a setting flipped on the page in view) the card grows to its new
+    -- height while the rows it reveals lift in one after another; rows it hides
+    -- fade first, then the space closes. Rows staying glide to their new spot.
+    function card.Layout(query, ease)
+        local Feel, M = DUI.Win.Feel, DUI.Motion
         card.top = top()
+        ease = ease == true and M.On() and card:IsVisible()
         local y, count = card.top, 0
+        local leaving, coming = {}, {}
         for _, row in ipairs(card.rows) do
             local show = not Options.IsHidden(page, row.item) and Options.Matches(group, row.item, query)
-            row:SetShown(show)
+            local was = row.laid == true
+            row.laid = show
             if show then
+                local fromY = row.drawnY
+                -- Back before it finished fading out: it comes in again from where it is.
+                local back = row.leaving and row:GetAlpha() or nil
+                cover(row, false)
+                Feel.Cancel(row, "leave")
+                row:Show()
+                local restWas = row.offsetY
                 row.offsetY = y   -- down from the card's top (Panel.JumpTo)
-                row:ClearAllPoints()
-                row:SetPoint("TOPLEFT", card, "TOPLEFT", 0, -y)
-                row:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, -y)
+                if ease and not was then
+                    coming[#coming + 1] = row
+                    row.backFrom = back
+                    placeRow(row, y)
+                elseif row.lifting and ease and math.abs((restWas or y) - y) < 0.5 then
+                    -- Still lifting in where it belongs: let it finish.
+                elseif ease and fromY and math.abs(fromY - y) > 0.5 then
+                    row.moveTo = y
+                    placeRow(row, fromY)
+                else
+                    Feel.Cancel(row, "move")
+                    placeRow(row, y)
+                end
+                if not ease and row.lifting then
+                    Feel.Cancel(row, "alpha")
+                    row.lifting = nil
+                    row:SetAlpha(row.disabled and 0.35 or 1)
+                end
                 if row.Measure then row.Measure() end
                 row.line:SetShown(count > 0)
                 y = y + row:GetHeight()
                 count = count + 1
+            elseif ease and (was or row.leaving) then
+                leaving[#leaving + 1] = row
+            else
+                if row.leaving or row.lifting then row:SetAlpha(row.disabled and 0.35 or 1) end
+                cover(row, false)
+                row.lifting = nil
+                Feel.Cancel(row, "leave"); Feel.Cancel(row, "move"); Feel.Cancel(row, "alpha")
+                row:Hide()
             end
         end
-        card:SetHeight(y + (group.bare and 0 or 6))
+        local goal = y + (group.bare and 0 or 6)
+        card.goalH = goal
         card.count = count   -- W.Chips skips cards with nothing to show
+        local from = card:GetHeight()
+        local folding = #leaving > 0
+        local wait = folding and Feel.HEAD or 0
+        card.folding = folding or nil
+        if not ease or (math.abs((from or 0) - goal) < 0.5 and #coming == 0 and not folding) then
+            Feel.Cancel(card, "height")
+            card:SetClipsChildren(false)
+            card:SetHeight(goal)
+            for _, row in ipairs(card.rows) do
+                if row.moveTo then placeRow(row, row.moveTo); row.moveTo = nil end
+            end
+            return count
+        end
+        -- Rows hidden now fade out together, then the height closes.
+        for _, row in ipairs(leaving) do
+            -- Already fading (the page laid out again meanwhile): let it finish.
+            if not row.leaving then
+                cover(row, true)
+                Feel.Cancel(row, "alpha"); Feel.Cancel(row, "move")
+                local rest = row.disabled and 0.35 or 1
+                row.lifting = nil
+                Feel.Run(row, "leave", row:GetAlpha(), 0, M.FAST, "sine", function(a) row:SetAlpha(a) end,
+                    function() row:Hide(); row:SetAlpha(rest); cover(row, false) end)
+            end
+        end
+        -- Rows that stay but move glide there, after the fade when folding.
+        for _, row in ipairs(card.rows) do
+            local to = row.moveTo
+            if to then
+                row.moveTo = nil
+                Feel.Run(row, "move", row.drawnY, to, M.NORMAL, "cubic", function(v) placeRow(row, v) end, nil, wait)
+            end
+        end
+        -- New rows lift in one after another (Feel.Piece's numbers).
+        for i, row in ipairs(coming) do
+            local delay = Feel.HEAD + math.min(i - 1, Feel.STEPS - 1) * Feel.STEP
+            local a0 = row.backFrom or 0
+            row.backFrom = nil
+            local restY = row.offsetY
+            row:SetAlpha(a0)
+            placeRow(row, restY + Feel.LIFT)
+            row.lifting = true
+            Feel.Run(row, "alpha", a0, row.disabled and 0.35 or 1, Feel.PIECE, "sine", function(a) row:SetAlpha(a) end,
+                function() row.lifting = nil end, delay)
+            Feel.Run(row, "move", restY + Feel.LIFT, restY, Feel.PIECE, "cubic", function(v) placeRow(row, v) end, nil, delay)
+        end
+        card:SetClipsChildren(true)
+        Feel.Run(card, "height", from, goal, M.NORMAL, "cubic", function(v) card:SetHeight(v) end,
+            function() card:SetClipsChildren(false) end, wait)
         return count
     end
     function card.Refresh()
@@ -4124,9 +4473,19 @@ function W.Page(parent, page, width)
     -- shares the full width so no column is left empty. Cards are anchored
     -- before their rows are laid out so wrapped text knows its width.
     -- Returns the number of visible rows.
+    -- The first layout after the page shows lands at once.
+    p:HookScript("OnHide", function() p.laidFor = nil end)
     function p.Layout(query)
         local width = p:GetWidth()
         if type(width) ~= "number" or width <= 0 then width = W.COLUMN_MIN end
+        -- Eased only when what's asked for is the same as last time (a setting
+        -- flipped on the page in view); a search, another tab, the Design filter,
+        -- a chip's focus, a new width or the first layout land at once.
+        local Feel = DUI.Win.Feel
+        local was = p.laidFor
+        local ease = was ~= nil and p:IsVisible() and (query or "") == "" and was.query == (query or "")
+            and was.tab == p.tab and was.filter == p.filter and was.focus == p.focus and was.width == width
+        p.laidFor = { query = query or "", tab = p.tab, filter = p.filter, focus = p.focus, width = width }
         local max = W.Columns(width)
         local n, colW = max, 0
         local heights = {}
@@ -4145,7 +4504,13 @@ function W.Page(parent, page, width)
                 and shows(card, query) and card or false
         end
         local total, inRun = 0, false
+        -- A card folding above holds the cards below until its rows have faded.
+        local folding = false
         for index, card in ipairs(p.cards) do
+            -- Where it is drawn now (mid-glide too), for the glide to its new spot.
+            local shownBefore = card:IsShown()
+            local dx0, dy0 = Feel.Stop(card)
+            local fromX, fromY = (card.offsetX or 0) - dx0, (card.offsetY or 0) - dy0
             card:ClearAllPoints()
             if placed[index] then
                 local full = card.wide or p.focus ~= nil or max == 1
@@ -4176,11 +4541,15 @@ function W.Page(parent, page, width)
                 card:SetWidth(full and width or colW)
                 card:SetPoint("TOPLEFT", p, "TOPLEFT", x, -y)
                 card.offsetX, card.offsetY, card.column = x, y, col   -- (Panel.JumpTo)
-                local rows = card.Layout(query)
+                local rows = card.Layout(query, ease)
                 card:SetShown(rows > 0)
                 if rows > 0 then
+                    if ease and shownBefore and (math.abs(fromX - x) > 0.5 or math.abs(fromY - y) > 0.5) then
+                        Feel.Glide(card, fromX - x, y - fromY, DUI.Motion.NORMAL, folding and Feel.HEAD or 0)
+                    end
+                    if card.folding then folding = true end
                     total = total + rows
-                    local below = y + card:GetHeight() + W.CARD_GAP
+                    local below = y + (card.goalH or card:GetHeight()) + W.CARD_GAP
                     if full then
                         for i = 1, max do heights[i] = below end
                     else
@@ -4726,6 +5095,12 @@ local function askBuild()
     f.input = W.Input(f.host)
     f.input:SetScript("OnEnterPressed", function() askAnswer(true) end)
     f.input:SetScript("OnEscapePressed", function() askAnswer(false) end)
+    -- input.onKey(box, key): a question's own keys, such as Up/Down through sent lines.
+    f.input:HookScript("OnKeyDown", function(box, key)
+        local s = f.spec
+        local onKey = s and s.input and s.input.onKey
+        if type(onKey) == "function" then DUI.SafeCall(onKey, box, key) end
+    end)
     f.coins = W.Coins(f.host, { onEnter = function() askAnswer(true) end, onEscape = function() askAnswer(false) end })
     f.coins:Hide()
     f.foot = Win.Parts.Footer(f.host)
@@ -4745,10 +5120,11 @@ askShow = function(spec)
     askBox = askBox or askBuild()
     local f = askBox
     f.spec = spec
-    f.title:SetText(spec.title or "Daylight UI")
+    -- A question taking over the box lifts its words through the last one's.
+    DUI.Motion.Swap(f.title, spec.title or "Daylight UI")
     local width = spec.width or W.ASK_W
     f.text:SetWidth(width - 2 * Win.EDGE)
-    f.text:SetText(spec.text or "")
+    DUI.Motion.Swap(f.text, spec.text)
     local textH = f.text:GetStringHeight()
     local h = Win.COMPACT + W.ASK_TOP + (type(textH) == "number" and math.ceil(textH) or SIZE.body) + W.ASK_FOOT
     if f.shownPreview and f.shownPreview ~= spec.preview and f.shownPreview.hide then
@@ -4868,7 +5244,7 @@ end)
 -- click (friend invites and broadcasts refuse to run from a timer).
 function W.Prompt(text, initial, onAccept, opts)
     W.Ask({ key = "prompt", text = text, yes = ACCEPT or L["Accept"], no = CANCEL or L["Cancel"],
-        input = { initial = initial, empty = opts and opts.empty },
+        input = { initial = initial, empty = opts and opts.empty, onKey = opts and opts.onKey },
         onYes = onAccept })
 end
 
@@ -5086,4 +5462,146 @@ function W.CloseIcons()
     DUI.Win.Close(f, function()
         if not f.spec then f.lists = nil end
     end)
+end
+
+-- ---------------------------------------------------------------------
+-- The icon ring: choices as icons springing out round the cursor (the missing
+-- buffs picker). Up to eight on the inner ring, more on wider rings. Each
+-- cell: 38 px, 34 px art, the current pick ringed in the accent, a badge in
+-- its corner (a rank, how many you carry). A click picks and closes; the
+-- wheel over a cell calls onWheel (a rank up or down) and shows its new
+-- badge; a click beside it or Escape closes it.
+--   spec.items = { { key, icon, badge, picked } }, spec.onPick(key),
+--   spec.onWheel(key, delta) -> new badge, spec.tip(cell, key) its tooltip.
+-- ---------------------------------------------------------------------
+
+W.ICON_RING = { cell = 38, art = 34, radius = 62, step = 44, dot = 10 }
+
+local ring
+function W.CloseIconRing()
+    if not ring or not ring:IsShown() then return end
+    ring:Hide()
+    ring.spec = nil
+    if GameTooltip and GameTooltip:IsOwned(ring) then GameTooltip:Hide() end
+end
+
+function W.IconRingOpen() return ring and ring:IsShown() and ring or nil end
+
+-- A cell's ring (its radius) and how far round it is (0-1), spread evenly
+-- over the cells that ring holds.
+local function ringSpot(i, total)
+    local R = W.ICON_RING
+    local n, left, ringNo = i, total, 1
+    while true do
+        local radius = R.radius + (ringNo - 1) * R.step
+        local fits = math.max(1, math.floor(2 * math.pi * radius / R.step))
+        if n <= fits then return radius, (n - 1) / math.min(fits, left) end
+        n, left = n - fits, left - fits
+        ringNo = ringNo + 1
+    end
+end
+
+local function buildRing()
+    ring = CreateFrame("Button", nil, UIParent)
+    ring:SetAllPoints(UIParent)
+    ring:SetFrameStrata("FULLSCREEN_DIALOG")
+    ring:RegisterForClicks("AnyUp")
+    ring:SetScript("OnClick", W.CloseIconRing)
+    DUI.Win.Keys(ring, function(key)
+        if key ~= "ESCAPE" then return false end
+        W.CloseIconRing()
+        return true
+    end)
+    ring.center = CreateFrame("Frame", nil, ring)
+    ring.center:SetSize(1, 1)
+    ring.dot = ring.center:CreateTexture(nil, "ARTWORK")
+    ring.dot:SetTexture(DUI.MEDIA .. "shape-circle.png")
+    ring.dot:SetSize(W.ICON_RING.dot, W.ICON_RING.dot)
+    ring.dot:SetPoint("CENTER")
+    ring.pool, ring.cells = {}, {}
+    ring:Hide()
+end
+
+local function ringCell(i)
+    local c = ring.pool[i]
+    if c then return c end
+    local R = W.ICON_RING
+    c = CreateFrame("Button", nil, ring.center)
+    c:SetSize(R.cell, R.cell)
+    c:RegisterForClicks("LeftButtonUp")
+    c.shell = Style.Shell(c, { borderPx = 1, noBevel = true })
+    c.art = c:CreateTexture(nil, "ARTWORK")
+    c.art:SetSize(R.art, R.art)
+    c.art:SetPoint("CENTER")
+    Style.CropIcon(c.art)
+    c.ring = W.Round(c, "OVERLAY", 0, true)
+    c.ring:SetAllPoints(c)
+    c.badge = Style.Text(c, SIZE.tiny, "RIGHT")
+    c.badge:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", -2, 2)
+    Style.InkText(c.badge, "VALUE")
+    c:EnableMouseWheel(true)
+    c:SetScript("OnClick", function(self)
+        local spec = ring.spec
+        W.CloseIconRing()
+        if DUI.Sound then DUI.Sound.Play("click") end
+        if spec and spec.onPick then spec.onPick(self.key) end
+    end)
+    c:SetScript("OnMouseWheel", function(self, delta)
+        local spec = ring.spec
+        if not (spec and spec.onWheel) then return end
+        local badge = spec.onWheel(self.key, delta)
+        if badge ~= nil then self.badge:SetText(tostring(badge)) end
+        if DUI.Motion then DUI.Motion.Bump(self.art, 1.1) end
+    end)
+    c:SetScript("OnEnter", function(self)
+        Style.PaintAccent(self.ring, 1)
+        self.ring:Show()
+        local spec = ring.spec
+        if spec and spec.tip then spec.tip(self, self.key) end
+    end)
+    c:SetScript("OnLeave", function(self)
+        self.ring:SetShown(self.picked == true)
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    ring.pool[i] = c
+    return c
+end
+
+-- Opens the ring at the cursor; returns it.
+function W.IconRing(spec)
+    if not ring then buildRing() end
+    W.CloseIconRing()
+    ring.spec = spec
+    local x, y = GetCursorPosition()
+    local s = UIParent:GetEffectiveScale() or 1
+    ring.center:ClearAllPoints()
+    ring.center:SetPoint("CENTER", UIParent, "BOTTOMLEFT", (x or 0) / s, (y or 0) / s)
+    local dot = Style.INK.LABEL
+    ring.dot:SetVertexColor(dot[1], dot[2], dot[3], 1)
+    local items = spec.items or {}
+    ring.cells = {}
+    for i, it in ipairs(items) do
+        local c = ringCell(i)
+        c.key, c.picked = it.key, it.picked == true
+        c.art:SetTexture(it.icon or 134400)
+        c.badge:SetText(it.badge ~= nil and tostring(it.badge) or "")
+        Style.PaintAccent(c.ring, 1)
+        c.ring:SetShown(c.picked)
+        local radius, at = ringSpot(i, #items)
+        local angle = math.pi / 2 - at * 2 * math.pi
+        local tx, ty = radius * math.cos(angle), radius * math.sin(angle)
+        c:ClearAllPoints()
+        c:SetPoint("CENTER", ring.center, "CENTER", 0, 0)
+        c:Show()
+        -- Springs out from the cursor, a little past its spot, and settles.
+        DUI.Motion.Spring(c, DUI.Motion.NORMAL, function(v)
+            c:ClearAllPoints()
+            c:SetPoint("CENTER", ring.center, "CENTER", tx * v, ty * v)
+        end)
+        c:SetAlpha(1)
+        ring.cells[i] = c
+    end
+    for i = #items + 1, #ring.pool do ring.pool[i]:Hide() end
+    ring:Show()
+    return ring
 end

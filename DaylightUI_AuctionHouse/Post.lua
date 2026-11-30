@@ -5,13 +5,14 @@
 --
 --   ns.Post.HOURS = { 2, 8, 24 }        Forever's durations; the game's duration is the index
 --   ns.Post.Index(hours) -> 1 | 2 | 3   (24 for anything else)
---   ns.Post.Step(kind, key) -> 100 | 1  the smallest price step the AH takes: a single piece of
---       gear or a recipe ("item", classID Weapon, Armor, Recipe) only whole silver (Forever
---       answers "Internal auction error" to a recipe at 49s 99c, in the game's own window too:
---       seen in game), and so does everything when the game says it takes no copper
---       (SupportsCopperValues false). Any other single item takes copper (a Silver Rod posts at
---       4s 50c in the game's window, seen in game), and so does a commodity (ore at
---       3s 73c). No key, or a class the game hasn't loaded: whole silver (never refused).
+--   ns.Post.Step(kind, key) -> 100 | 1  the smallest price step the AH takes: a recipe
+--       ("item", classID Recipe) only whole silver (Forever answers "Internal auction error"
+--       to a recipe at 49s 99c, in the game's own window too: seen in game), and so does
+--       everything when the game says it takes no copper (SupportsCopperValues false, the
+--       game's own AuctionHouseUtil.SanitizeAuctionHousePrice). Gear takes copper (armor
+--       posted at 1g 6s 69c in the game's window, seen in game), so does any other single
+--       item (a Silver Rod at 4s 50c) and a commodity (ore at 3s 73c). No key, or a class the
+--       game hasn't loaded: whole silver (never refused).
 --   ns.Post.Round(copper, kind, down, key) -> copper   onto that step: up, like the game's own
 --       box (AuctionHouseUtil.SanitizeAuctionHousePrice), or down (an undercut); nil stays nil
 --   ns.Post.Kind(key) -> "commodity" | "item" | nil   nil: not in the bags, or the game
@@ -94,7 +95,7 @@ end
 
 local function api() return C_AuctionHouse end
 
-local WHOLE = { [2] = true, [4] = true, [9] = true }   -- Enum.ItemClass Weapon, Armor, Recipe
+local WHOLE = { [9] = true }   -- Enum.ItemClass Recipe
 local function wholeOnly(key)
     local id = key and ns.Items.ID(key)
     local classID = id and select(3, ns.Items.Gear(id))
@@ -117,13 +118,17 @@ function Post.Round(copper, kind, down, key)
 end
 
 -- The biggest stack of it the game would take: loc, bag, slot. The `false`
--- keeps the game from printing an error for Daylight UI's asking.
+-- keeps the game from printing an error for Daylight UI's asking. The bag
+-- list is only read again once the bags settle, so a slot may already be
+-- empty: the game errors when asked about one, so it's checked first, as the
+-- game's own sell window does.
 local function location(key)
     if not (ItemLocation and ItemLocation.CreateFromBagAndSlot) then return nil end
     local a = api()
     for _, s in ipairs(ns.Bags.Stacks(key)) do
         local loc = ItemLocation:CreateFromBagAndSlot(s.bag, s.slot)
-        if not (a and a.IsSellItemValid) or a.IsSellItemValid(loc, false) ~= false then
+        if loc:IsValid()
+            and (not (a and a.IsSellItemValid) or a.IsSellItemValid(loc, false) ~= false) then
             return loc, s.bag, s.slot
         end
     end
@@ -190,14 +195,39 @@ local function postEvents(kind, qty)
         AUCTION_HOUSE_POST_ERROR = function() return false, "failed", ns.AH.Words(_G.AUCTION_POSTING_ERROR_TEXT) end,
     }
     if kind == "item" and qty > 1 then
+        -- the game's progress bar: "Creating 3 of 10", with an X that stops the rest
+        Post.selling = { made = 0, total = qty }
         events.AUCTION_MULTISELL_UPDATE = function(made, total)
-            if type(made) == "number" and type(total) == "number" and made >= total then return true end
+            if type(made) == "number" and type(total) == "number" then
+                if Post.selling then Post.selling.made, Post.selling.total = made, total end
+                ns.Fire("PostProgress", made, total)
+                if made >= total then return true end
+            end
         end
-        events.AUCTION_MULTISELL_FAILURE = function() return false, "failed" end
+        events.AUCTION_MULTISELL_FAILURE = function()
+            if Post.selling and Post.selling.stopping then return false, "stopped" end
+            return false, "failed"
+        end
     else
         events.AUCTION_HOUSE_AUCTION_CREATED = function() return true end
     end
     return events
+end
+
+-- A post of several gear auctions under way: { made, total }, nil otherwise.
+Post.selling = nil
+function Post.Selling() return Post.selling end
+
+-- Stops a post of several gear auctions after the ones already made, as the
+-- X on the game's progress bar does (CancelSell). The post then ends with
+-- "stopped". True when there was one to stop.
+function Post.Stop()
+    local s = Post.selling
+    local a = api()
+    if not (s and a and a.CancelSell) or s.stopping then return false end
+    s.stopping = true
+    a.CancelSell()
+    return true
 end
 
 local function call(p, confirming)
@@ -231,6 +261,11 @@ local function act(p, confirming)
                 early = { reason, detail }
                 return
             end
+            local selling = Post.selling
+            Post.selling = nil
+            -- a stopped post tells how many went up: { made, total }
+            if reason == "stopped" and selling then detail = { made = selling.made, total = selling.total } end
+            if ok and DaylightUI.Sound then DaylightUI.Sound.Play("done") end
             if p.onDone then ns.SafeCall(p.onDone, ok, reason, detail) end
         end,
     })
@@ -310,6 +345,8 @@ local function readOwned()
                 buyout = total, unit = unit,
                 bid = tonumber(r.bidAmount) or 0, sold = sold,
                 left = not sold and tonumber(r.timeLeftSeconds) or nil,
+                -- the high bidder, or a sold one's buyer: "" until asked (AuctionsPage.lua)
+                bidder = type(r.bidder) == "string" and r.bidder or nil,
             }
         end
     end

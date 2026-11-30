@@ -192,7 +192,7 @@ T.test("switch: the new defaults are there", function()
     T.eq(d.bars.stance.icons, 10); T.eq(d.bars.pet.icons, 10)
     T.eq(d.bars.possess.visible, "always")
     T.eq(d.bars.bar5.visible, "hidden"); T.eq(d.bars.bar8.visible, "hidden")
-    T.deq(d.bars.totem, { size = 60, pad = 2, rows = 1, vertical = false, visible = "always",
+    T.deq(d.bars.totem, { size = 60, pad = 2, rows = 1, vertical = false, visible = "always", sets = false,
                           fade = { mode = "never", alpha = 0, mouseover = true, target = true, targetEnemy = false, delay = 4.5, opacity = 1 } })
     T.eq(d.bars.possess.fade.mode, "never")
     T.eq(d.bars.left.fade.mode, "always"); T.eq(d.bars.left.fade.delay, 3)
@@ -1533,7 +1533,7 @@ T.test("paint: something on the cursor shows the empty slots", function()
         local d = DaylightUI.Motion.Driver()
         for _ = 1, frames do if d then stub.RunOnUpdate(d, 1 / 60) end end
     end
-    stub.cursor = "spell"
+    stub.cursor = { "spell", 1 }
     stub.FireEvent("CURSOR_CHANGED")
     run(3)
     local mid = Skin.GetParts(btn("main", 5)).back:GetAlpha()
@@ -1546,9 +1546,13 @@ T.test("paint: something on the cursor shows the empty slots", function()
     T.eq(Skin.GetParts(btn("main", 5)).back:GetAlpha(), 0)
 end)
 
-T.test("paint: cooldowns go through duration objects; loss of control replaces the normal one", function()
+-- With the times hidden (a fight, a restriction): plain times go to SetCooldown
+-- instead (the test after the next one).
+T.test("paint: secret cooldowns go through duration objects; loss of control replaces the normal one", function()
     login({ slots = { [1] = { texture = "a", cooldown = true }, [2] = { texture = "b", charges = true },
                       [3] = { texture = "c", cooldown = true, loc = true, locReplaces = true } } })
+    stub.secretTimes = true
+    stub.FireEvent("ACTIONBAR_UPDATE_COOLDOWN"); stub.FireEvent("LOSS_OF_CONTROL_UPDATE"); stub.RunTimers()
     local b1, b2, b3 = btn("main", 1), btn("main", 2), btn("main", 3)
     T.deq(b1.cooldown.__duration, { slot = 1, kind = "cooldown" })
     T.isnil(b2.cooldown.__duration); T.deq(b2.chargeCooldown.__duration, { slot = 2, kind = "charges" })
@@ -1557,6 +1561,7 @@ T.test("paint: cooldowns go through duration objects; loss of control replaces t
     stub.slots[1].cooldown = false
     stub.FireEvent("SPELL_UPDATE_COOLDOWN"); stub.RunTimers()
     T.isnil(b1.cooldown.__duration, "cleared when it ends")
+    stub.secretTimes = nil
 end)
 
 T.test("paint: painting in combat never touches a secret", function()
@@ -1598,6 +1603,25 @@ T.test("paint: a cooldown paint skips the asks that can't matter", function()
     stub.FireEvent("LOSS_OF_CONTROL_UPDATE"); stub.RunTimers()
     T.truthy(asked.GetActionLossOfControlCooldownInfo, "a stun: asked again")
     T.deq(btn("main", 1).lossOfControlCooldown.__duration, { slot = 1, kind = "loc" })
+end)
+
+-- A long item cooldown (Salt Shaker, three days) read the same on the bars as in the
+-- bags. The game's own action buttons set it from the plain start and length
+-- (ActionButton_ApplyCooldown: SetCooldown), as the bags do, and the countdown then
+-- reads "3d" in both; only times the client hides in a fight go through the
+-- duration object, which SetCooldown would refuse.
+T.test("paint: a plain cooldown is set the game's way, a secret one by its duration object", function()
+    login({ slots = { [1] = { texture = "salt", item = 15846, cooldown = true, cdStart = 1000, cdDuration = 259200 } } })
+    stub.FireEvent("ACTIONBAR_UPDATE_COOLDOWN"); stub.RunTimers()
+    local cd = btn("main", 1).cooldown
+    T.deq(cd.__cooldown and { cd.__cooldown[1], cd.__cooldown[2] }, { 1000, 259200 }, "start and length, as the game's button")
+    T.isnil(cd.__duration, "and not handed over again as a duration object")
+    cd.__cooldown, cd.__duration = nil, nil
+    stub.EnterCombat()
+    stub.FireEvent("ACTIONBAR_UPDATE_COOLDOWN"); stub.RunTimers()
+    T.isnil(cd.__cooldown, "secret times never reach SetCooldown")
+    T.deq(cd.__duration, { slot = 1, kind = "cooldown" }, "the duration object in a fight")
+    noBlocked()
 end)
 
 -- The ready ping. bumps[icon] counts icon pops.
@@ -2814,6 +2838,44 @@ T.test("keys: a rebound controller button shows its new key", function()
     _G.C_GamepadUI, _G.GamepadMode, _G.InputUtil = nil, nil, nil
 end)
 
+-- A macro's key goes on every spell or item it casts, not only the one its icon
+-- shows: a mod or target condition, a cast sequence, a second line. The fake game
+-- has no macro text calls, so this test lends the game's (GetMacroIndexByName,
+-- GetMacroInfo: name, icon, body, as Blizzard_MacroUI reads it).
+T.test("keys: a macro's key shows on every spell and item it casts", function()
+    local names = { [10] = "Shield Block", [11] = "Rend", [12] = "Heroic Strike" }
+    local bodies = {
+        [5] = "#showtooltip\n/cast [mod:shift] Shield Wall; [@focus,exists] !Taunt; Shield Block(Rank 2)\n"
+            .. "/use 13\n/castsequence [combat,nomod] reset=6/target Rend, Sunder Armor\n/use Major Healing Potion",
+        [6] = "/cast Hamstring",
+    }
+    local macroNames = { Mod = 5, Ham = 6 }
+    local oldIndex, oldInfo = _G.GetMacroIndexByName, _G.GetMacroInfo
+    _G.GetMacroIndexByName = function(n) return macroNames[n] or 0 end
+    _G.GetMacroInfo = function(i) if bodies[i] then return "m" .. i, "icon", bodies[i] end end
+    login({ bindings = { ACTIONBUTTON1 = { "1" }, ACTIONBUTTON4 = { "4" }, ACTIONBUTTON6 = { "6" } },
+        slots = { [1] = { texture = "m", macro = 5, text = "Mod" }, [4] = { texture = "r", spellID = 11 },
+                  [6] = { texture = "h", macro = 6, text = "Ham" } } })
+    C_Spell.GetSpellName = function(id) return names[id] end
+    stub.macroSpells[5] = 10
+    local Keys = AB().Keys
+    Keys.OnEvent("UPDATE_BINDINGS")
+    T.eq(Keys.CastKey("Shield Block"), "1", "the spell its icon shows")
+    T.eq(Keys.CastKey("Shield Wall"), "1", "behind a modifier")
+    T.eq(Keys.CastKey("Taunt"), "1", "behind a target condition, ! dropped")
+    T.eq(Keys.CastKey("Sunder Armor"), "1", "in a cast sequence")
+    T.eq(Keys.CastKey("sunder armor"), "1", "any case, as /cast reads it")
+    T.eq(Keys.CastKey("Major Healing Potion"), "1", "an item it uses")
+    T.eq(Keys.CastKey("Rend"), "4", "a button casting it plainly wins over a macro's other line")
+    T.eq(Keys.CastKey("Hamstring"), "6", "a macro whose icon shows nothing yet")
+    T.eq(Keys.CastKey("13"), nil, "a slot number is no name")
+    bodies[6] = "/cast Pummel"
+    stub.FireEvent("UPDATE_MACROS")
+    T.eq(Keys.CastKey("Pummel"), "6", "an edited macro follows")
+    T.eq(Keys.CastKey("Hamstring"), nil)
+    _G.GetMacroIndexByName, _G.GetMacroInfo = oldIndex, oldInfo
+end)
+
 T.test("drag: with a spellbook open a plain drag picks a spell up off locked bars", function()
     login()
     -- The fake game lends PickupAction only to the game's own code.
@@ -2833,4 +2895,28 @@ T.test("drag: with a spellbook open a plain drag picks a spell up off locked bar
     T.eq(drag(), nil, "book closed")
     _G.PlayerSpellsFrame = nil
     _G.Settings, _G.PickupAction = oldSettings, oldPickup
+end)
+
+T.test("bars: a spell hovered in the spellbook lights the buttons holding it, and only their borders", function()
+    login()
+    local Skin = AB().Skin
+    stub.slots[3] = { texture = "t3", spellID = 772 }
+    stub.slots[62] = { texture = "t62", spellID = 772 }
+    stub.slots[5] = { texture = "t5", spellID = 6673 }
+    AB().Buttons.SlotsChanged()
+    local a, b, other = btn("main", 3), btn("bar2", 2), btn("main", 5)
+    local shown = { a:IsShown(), b:IsShown(), other:IsShown() }
+    DaylightUI.Fire("BookSpellHover", 772)
+    T.eq(Skin.GetParts(a).borderState, "mark", "bar 1's button holding it")
+    T.eq(Skin.GetParts(b).borderState, "mark", "bar 2's too")
+    T.truthy(Skin.GetParts(other).borderState ~= "mark", "another spell stays dark")
+    DaylightUI.Fire("BookSpellHover", nil)
+    T.truthy(Skin.GetParts(a).borderState ~= "mark", "the light goes when the mouse leaves")
+    T.truthy(Skin.GetParts(b).borderState ~= "mark")
+    T.deq({ a:IsShown(), b:IsShown(), other:IsShown() }, shown, "no button shown or hidden")
+    -- In a fight it's colors only too, so nothing is blocked.
+    stub.EnterCombat()
+    T.noerror(function() DaylightUI.Fire("BookSpellHover", 772); DaylightUI.Fire("BookSpellHover", nil) end)
+    stub.LeaveCombat()
+    noBlocked()
 end)

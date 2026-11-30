@@ -237,7 +237,7 @@ ns.UPGRADE_STEPS[5] = function(uf, pos, general)
             -- First and last names: use the tiles' switch.
             if ln then
                 local v = ln.healerParty
-                if v == nil then v = true end
+                if v == nil or v == true then v = "full" elseif v == false then v = "first" end
                 ln.party = v
             end
         end
@@ -255,7 +255,7 @@ ns.UPGRADE_STEPS[5] = function(uf, pos, general)
         end
         if ln then
             local v = ln.healer
-            if v == nil then v = true end
+            if v == nil or v == true then v = "full" elseif v == false then v = "first" end
             ln.raid = v
         end
     end
@@ -623,6 +623,53 @@ ns.UPGRADE_STEPS[25] = function(uf)
         if type(f) == "table" then
             if f.target == true then f.mode = "never" end
             f.target, f.targetEnemy = nil, nil
+        end
+    end
+end
+
+-- 26: the druid resource bars were removed. The mana strip on the power bar
+-- shows mana in a form, so a player who had the bars on gets the strip back
+-- on, in case they had turned it off for the bars.
+ns.UPGRADE_STEPS[26] = function(uf, pos)
+    local pl = uf.player
+    if type(pl) == "table" then
+        if type(pl.druidBars) == "table" and pl.druidBars.enabled == true then pl.druidMana = nil end
+        pl.druidBars = nil
+    end
+    pos["unitframes.druidBars"] = nil
+end
+
+-- The classic ring's shadow now grows and shrinks with the frame's own shadow.
+-- A profile whose frame shadow isn't the default would see its rings' shadow
+-- change size, so it keeps the old fixed one on every frame that would.
+ns.UPGRADE_STEPS[27] = function(uf, _, general, run)
+    if run.from <= 0 then return end
+    local base = tonumber(general and general.shadowPx) or 4
+    for _, key in ipairs({ "player", "target", "focus", "targettarget", "focustarget", "pet", "party", "arena" }) do
+        local cfg = uf[key]
+        local shell = type(cfg) == "table" and type(cfg.shell) == "table" and cfg.shell or nil
+        local px = base
+        if shell and shell.own == true and tonumber(shell.shadowPx) then px = tonumber(shell.shadowPx) end
+        if px ~= 4 then
+            if type(cfg) ~= "table" then
+                cfg = {}
+                uf[key] = cfg
+            end
+            cfg.portraitShadowFixed = true
+        end
+    end
+end
+
+-- A piece's own border now has its own opacity too, where it used General's.
+-- One already switched on keeps the opacity it showed.
+ns.UPGRADE_STEPS[28] = function(uf, _, general, run)
+    if run.from <= 0 then return end
+    local a = tonumber(general and general.borderAlpha)
+    if not a or a == 1 then return end
+    for _, cfg in pairs(uf) do
+        local shell = type(cfg) == "table" and cfg.shell
+        if type(shell) == "table" and shell.own == true and (shell.borderAlpha == nil or shell.borderAlpha == 1) then
+            shell.borderAlpha = a
         end
     end
 end

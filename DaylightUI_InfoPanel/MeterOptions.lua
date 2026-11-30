@@ -421,6 +421,9 @@ function MO.Page()
         -- Each end of the bars on its own: the right end is where the filled part ends.
         win(endRows[1]),
         win(endRows[2]),
+        win({ type = "slider", key = "win.slant", label = "Bar slant angle", kinds = BARS, min = 0.05, max = 1, step = 0.01, unit = "%",
+              disabled = function(get) return get("win.angled") == false and get("win.angledLeft") ~= true end,
+              desc = "How far the bars' angled ends lean, as a share of their height. 45% is the usual look." }),
         win({ type = "toggle", key = "win.gradient", label = "Bar gradient", kinds = BARS,
               desc = "The bars shade from dark to bright instead of one flat color. The color pairs are on General > Gradients." }),
         win({ type = "toggle", key = "win.classText", label = "Class-colored names and numbers", kinds = METER,
@@ -440,11 +443,7 @@ function MO.Page()
         win({ type = "color", key = "win.pullColor", label = "Pull line color", kinds = THREAT,
               disabled = function(get) return get("win.pullLine") ~= true end,
               desc = "The color of the pull line across the threat bars." }),
-        win({ type = "toggle", label = "First and last names", kinds = THREAT,
-              get = function() return DUI:Get("general", "lastNames.threat") == true end,
-              set = function(v) DUI:Set("general", "lastNames.threat", v) end,
-              default = function() return false end,
-              desc = "Players' last names after their first on the threat meters. When off, first names only, which fit the narrow rows better." }),
+        win(DUI.NameStyleOption("threat", "on the threat meters (first names fit the narrow rows best)", { key = false, kinds = THREAT })),
     }
     local what = "every meter's and threat meter's bars"
     -- A gradient in colors of the player's own, right under the bar color pick.

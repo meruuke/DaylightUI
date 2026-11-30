@@ -263,7 +263,7 @@ end)
 
 T.test("installer questions: every one writes a setting the options have, with a value that setting takes", function()
     local DUI = login({ module = true, bags = true, chat = true, infopanel = true, tooltip = true, qol = true, nameplates = true, quests = true,
-                        procs = true, actionbars = true })
+                        procs = true, actionbars = true, buffs = true })
     local P = DUI.InstallerPages
     local n = 0
     for _, part in ipairs(P.PARTS) do
@@ -289,7 +289,7 @@ T.test("installer questions: every one writes a setting the options have, with a
             end
         end
     end
-    T.eq(n, 16)
+    T.eq(n, 18)
     for _, k in ipairs(P.Keys(P.Questions("quick"))) do T.truthy(P.Find(k[1], k[2]), "quick: " .. k[1] .. " " .. k[2]) end
     T.eq(P.Where("appearance"), "General > Appearance")
     T.eq(P.Module("Bags").addon, "DaylightUI_Bags")
@@ -1819,6 +1819,24 @@ T.test("installer opening: a profile pack gets its own card after Make it mine, 
     go(DUI)
     T.eq(DUI.Installer.flow.path, "quick")
     T.eq(DUI.Installer.Target(), "Test UI")
+end)
+
+-- The client draws everything a scroll frame holds (it clips them) at the scroll
+-- frame's own level, whatever their own levels say: a piece of a page is only
+-- over the banner when the scroll frame holding the page is.
+T.test("installer opening: the plaque on the banner's edge draws over the banner, not under it", function()
+    local DUI = login()
+    stub.FireEvent("EDIT_MODE_LAYOUTS_UPDATED")
+    DUI.Installer.Go("welcome")
+    local UI = DUI.InstallerUI
+    local page = DUI.Installer.pages.welcome
+    local holder = page.plaque
+    while holder and holder:GetObjectType() ~= "ScrollFrame" do holder = holder:GetParent() end
+    T.truthy(holder, "the page sits in the window's scroll frame")
+    T.truthy(holder:GetFrameLevel() > UI.BannerTop(), "the page area is above the banner's art: "
+        .. holder:GetFrameLevel() .. " vs " .. UI.BannerTop())
+    T.truthy(UI.Frame().close:GetFrameLevel() > page.plaque:GetFrameLevel(), "the X stays on top")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
 T.test("installer opening: with motion off every piece is there at once", function()

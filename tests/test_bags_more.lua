@@ -1591,6 +1591,64 @@ local function bagChanged(bag)
     stub.FireEvent("BAG_UPDATE_DELAYED")
 end
 
+-- An item taken from the mailbox can land before the client has its picture:
+-- the slot sat blank under Recent (hover still showed the item) until it moved.
+T.test("bags: an item that arrives before its icon loads is drawn when the icon does", function()
+    local ns = login({ view = "categories" })
+    local f = open(ns)
+    -- An item the client hasn't loaded has no picture from any of the item calls yet.
+    local instant, loaded = C_Item.GetItemInfoInstant, false
+    C_Item.GetItemInfoInstant = function(item)
+        if (item == 4241 or item == "|Hitem:4241|h") and not loaded then return nil end
+        return instant(item)
+    end
+    world.items[0][3] = { stackCount = 1, quality = 1, itemID = 4241, hyperlink = "|Hitem:4241|h" }
+    bagChanged(0)
+    stub.RunTimers()
+    local btn = ns.Bags.buttons[0][3]
+    T.eq(btn.dluiShown, nil, "no icon yet")
+    world.items[0][3].iconFileID = 133639
+    loaded = true
+    stub.FireEvent("ITEM_DATA_LOAD_RESULT", 4241, true)
+    stub.RunTimers()
+    T.eq(btn.dluiShown, 133639, "drawn once it loaded")
+    T.eq(btn.calls.SetItemButtonTexture[1], 133639)
+    T.truthy(f:IsShown())
+    C_Item.GetItemInfoInstant = instant
+end)
+
+-- Seen in game: loot in a fight, open the bag at once, and the new item's slot
+-- sat blank (its BoE tag and tooltip there) for as long as it stayed open. The
+-- item was already known to the client, so no load answer ever came: only its
+-- picture arrived a moment later, with no event at all.
+T.test("bags: loot opened at once gets its picture even when no load answer comes", function()
+    for _, fight in ipairs({ false, true }) do
+        local ns = login({ view = "categories" })
+        local instant, known = C_Item.GetItemInfoInstant, false
+        C_Item.GetItemInfoInstant = function(item)
+            if (item == 4241 or item == "|Hitem:4241|h") and not known then return nil end
+            return instant(item)
+        end
+        stub.combat = fight
+        world.items[0][3] = { stackCount = 1, quality = 2, itemID = 4241, hyperlink = "|Hitem:4241|h" }
+        world.bind["|Hitem:4241|h"] = 2
+        bagChanged(0)
+        local f = open(ns)
+        local btn = ns.Bags.buttons[0][3]
+        T.eq(btn.dluiShown, nil, "no picture yet")
+        T.eq(ns.Items.Parts(btn).bind:GetText(), "BoE", "the rest of the slot is there")
+        -- The picture arrives, and the game says nothing.
+        world.items[0][3].iconFileID = 133639
+        known = true
+        stub.RunTimers()
+        T.truthy(f:IsShown())
+        T.eq(btn.dluiShown, 133639, "drawn while the bag stays open" .. (fight and " (in a fight)" or ""))
+        T.eq(btn.icon:GetAlpha(), 1, "and seen")
+        stub.combat = false
+        C_Item.GetItemInfoInstant = instant
+    end
+end)
+
 T.test("bags: made ready quietly after login; the first open fills nothing", function()
     local ns = login()
     local c = countFills(ns)
@@ -1613,12 +1671,12 @@ T.test("bags: categories view open, a change refills that bag and moved stack to
     T.eq(c.n, 12, "bag 1's 12 slots, not every slot")
     T.eq(ns.Bags.buttons[1][3].calls.SetItemButtonTexture[1], 113)
     c.n = 0
-    -- More Bread. The combined total sits on the backpack's Bread, so the backpack
-    -- refills too.
-    world.items[1][3] = { iconFileID = 108, stackCount = 2, quality = 1, hyperlink = "|Hitem:8|h", itemID = 8, itemName = "Bread" }
-    bagChanged(1)
-    T.eq(c.n, 12 + 16, "bag 1 and the backpack")
-    T.eq(ns.Bags.buttons[0][8].calls.count, 14, "5 + 7 + 2 Bread on one tile")
+    -- More Bread in the backpack. The combined total sits on bag 1's fuller
+    -- Bread, so bag 1 refills too.
+    world.items[0][3] = { iconFileID = 108, stackCount = 2, quality = 1, hyperlink = "|Hitem:8|h", itemID = 8, itemName = "Bread" }
+    bagChanged(0)
+    T.eq(c.n, 16 + 12, "the backpack and bag 1")
+    T.eq(ns.Bags.buttons[1][1].calls.count, 14, "5 + 7 + 2 Bread on one tile")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
@@ -1650,17 +1708,17 @@ end)
 T.test("bags: categories view open, a combined stack sold: the next stack takes its spot", function()
     local ns = catLogin()
     local B = ns.Bags
-    local first, other = B.buttons[0][8], B.buttons[1][1]
+    local first, other = B.buttons[1][1], B.buttons[0][8]   -- 7 Bread shows, 5 folded in
     local x, y = spot(first)
-    world.items[0][8] = nil
-    bagChanged(0)
+    world.items[1][1] = nil
+    bagChanged(1)
     T.truthy(other:IsShown(), "the other bread shows")
     T.deq({ spot(other) }, { x, y }, "in the same spot")
     T.falsy(first:IsShown())
-    T.eq(other.calls.count, 7, "with what's left")
+    T.eq(other.calls.count, 5, "with what's left")
     -- That one sold too, and the spot stays, empty.
-    world.items[1][1] = nil
-    bagChanged(1)
+    world.items[0][8] = nil
+    bagChanged(0)
     T.truthy(other:IsShown())
     T.deq({ spot(other) }, { x, y })
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
@@ -1785,7 +1843,7 @@ T.test("bags: categories view changed while closed is grouped right on open, lai
     T.eq(relayouts, 0, "opening doesn't lay it out again")
     T.eq(c.n, 0)
     T.eq(groupOf(ns, B.buttons[0][3]), "consumable")
-    T.eq(B.buttons[0][3].calls.count or B.buttons[0][8].calls.count, 15, "the total of all the bread")
+    T.eq(B.buttons[1][1].calls.count, 15, "the total of all the bread, on the fullest stack")
 end)
 
 T.test("bags: closed, a burst of loot is laid out once, a moment after the last", function()
@@ -2073,8 +2131,8 @@ end)
 T.test("bags: categories view open, something else sold: a stack folded into another stays hidden", function()
     local ns = catLogin()
     local B = ns.Bags
-    local other = B.buttons[1][1]
-    T.falsy(other:IsShown(), "folded into the first bread")
+    local other = B.buttons[0][8]   -- the 5 Bread, folded into the 7
+    T.falsy(other:IsShown(), "folded into the fuller bread")
     world.items[0][1] = nil
     bagChanged(0)
     T.falsy(other:IsShown(), "still folded, not shown at an old spot")
@@ -2243,7 +2301,7 @@ T.test("bags: categories view, an item whose stack size loads late combines once
     world.maxStack[8] = nil
     ns.Relayout()
     ns.FillAll()
-    local first, other = B.buttons[0][8], B.buttons[1][1]
+    local full, other = B.buttons[1][1], B.buttons[0][8]
     T.truthy(other:IsShown(), "not known to stack yet: shown apart")
     T.truthy(#loaded >= 1, "asked to be told when it loads")
     world.maxStack[8] = 20
@@ -2251,8 +2309,8 @@ T.test("bags: categories view, an item whose stack size loads late combines once
     for i, fn in ipairs(loaded) do now[i] = fn end
     for _, fn in ipairs(now) do fn() end
     stub.RunTimers()
-    T.falsy(other:IsShown(), "folded into the first once loaded")
-    T.eq(first.dluiCount, 12)
+    T.falsy(other:IsShown(), "folded into the fuller one once loaded")
+    T.eq(full.dluiCount, 12)
     _G.Item = nil
 end)
 
@@ -4086,5 +4144,33 @@ T.test("bags: right-click and Alt-click hand the item to the Auction House", fun
     T.eq(got[1][3], "right"); T.eq(got[1][1], 0); T.eq(got[1][2], 1)
     T.eq(got[2][3], "alt")
     T.eq(menus, 1, "Alt-right-click is the group menu")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- Seen in game: Shift-clicking Disenchant keeps it on, and its hint then has
+-- nothing to say. Hovering it again errored in the tooltip.
+T.test("bags: hovering a tool whose hint has nothing to say shows no hint and no error", function()
+    local ns = login()
+    local DE = ns.Disenchant
+    _G.IsPlayerSpell = function(id) return id == DE.SPELL end
+    stub.FireEvent("SPELLS_CHANGED")
+    local f = open(ns)
+    local b = f.disenchantButton
+    T.truthy(b and b:IsShown(), "an enchanter has the button")
+    local said = {}
+    local add = GameTooltip.AddLine
+    GameTooltip.AddLine = function(self, text, ...)
+        said[#said + 1] = tostring(text)
+        return add(self, text, ...)
+    end
+    DE.on = true
+    b:GetScript("OnEnter")(b)
+    GameTooltip.AddLine = add
+    T.truthy(#said > 0, "the tooltip still shows")
+    for _, t in ipairs(said) do
+        T.falsy(t:find("Shift%-click"), "no Shift-click hint while it is already kept on")
+    end
+    DE.on = false
+    b:GetScript("OnEnter")(b)
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

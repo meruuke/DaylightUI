@@ -19,6 +19,9 @@ ns.XP_STOPS.count, ns.XP_STOPS.c1, ns.XP_STOPS.c2 = 2, { 0.55, 0.38, 0.12 }, { 0
 ns.DEFAULTS = {
     media = DaylightUI.Media.AreaDefaults(ns.MEDIA_BARS, ns.MEDIA_FONTS),
     xpGain = true,          -- flash the gained XP, show "+N", sweep on level up
+    -- The XP orbs: size (x the base), flight time in seconds, color
+    -- bar | accent | daylight | gradient | class | custom.
+    orbs = { size = 1, flight = 0.8, color = "bar", custom = ink(INK.MONEY) },
     xp = { enabled = true, gameBar = false, showText = false, showPercent = false, textSize = 9, gradient = true, classColor = true, height = 11, detached = false, width = 207,
           matchBars = true,     -- when detached, match the main action bar's width
           color = "accent",     -- accent | class | blue | custom (customGradient); classColor = false is the old blue
@@ -55,6 +58,7 @@ ns.DEFAULTS = {
               rowGap = 1, angled = true,   -- angled: the fill's leading edge cut at an angle
               -- angledLeft: the bars' left end cut too; flipLeft/flipRight: that end leans the other way.
               angledLeft = false, flipLeft = false, flipRight = false,
+              slant = 0.45, -- how far the bars' angled ends lean, as a share of their height
               -- header is "always" or "hover" (only on mouseover).
               header = "always", headerTotal = false,
               numbers = "short",   -- short (12.3K) | full (12,345), used everywhere amounts show
@@ -91,7 +95,7 @@ ns.DEFAULTS = {
     -- header: mob name and your percent on top ("always" | "off").
     threat = { enabled = true, auto = "group", at = "left", belowRows = 3, width = 170, rowHeight = 16, rows = 6, textSize = 10,
                barColor = "class", gradient = true, barCustom = { 0.72, 0.70, 0.66 }, barGradient = DaylightUI.Style.DefaultStops(), nameColor = { 1, 1, 1 }, nameColorBy = "custom",
-               pullLine = true, pullColor = ink(INK.BAD), frameStyle = DaylightUI.Style.LookDefaults(), trackAlpha = 0.35, header = "always", angled = true,
+               pullLine = true, pullColor = ink(INK.BAD), frameStyle = DaylightUI.Style.LookDefaults(), trackAlpha = 0.35, header = "always", angled = true, slant = 0.45,
                fade = DaylightUI.Fade.Defaults() },
     -- meterSide: which side of the map the meters slide out on. "auto" picks
     -- the side facing the middle of the screen.
@@ -100,7 +104,7 @@ ns.DEFAULTS = {
     -- drawerOrder: the addon drawer's buttons in the order the player dragged them.
     -- shape: "square" or "round" (a rotating map is always round).
     -- noBox: a round map stands on its own, without the square box round it.
-    map = { enabled = true, size = 226, shape = "square", noBox = false, buttons = true, drawer = true, drawerOrder = {}, meterSide = "auto",
+    map = { enabled = true, size = 226, shape = "square", noBox = false, buttons = true, target = true, focus = false, drawer = true, drawerOrder = {}, meterSide = "auto",
              frameStyle = DaylightUI.Style.LookDefaults(),
              clock = { enabled = true, twentyFour = true, seconds = false, useServer = false, textSize = 11, color = ink(INK.VALUE) },
              fps = { enabled = false, textSize = 11, color = ink(INK.VALUE) },      -- next to the clock
@@ -128,6 +132,7 @@ ns.DEFAULTS = {
                 -- (a core step split the old one switch, DB.SplitBarEnds); flipLeft and
                 -- flipRight lean that end the other way, its bottom corner out.
                 angledRight = true, flipLeft = false, flipRight = false,
+                cut = 12, -- how far the angled ends (and the middle tab's) reach in, px
                 left1 = "location", left2 = "coords", left3 = "xp", left4 = "durability",
                 center = "time", numberColor = "accent", numberCustom = ink(INK.VALUE),
                 right1 = "bags", right2 = "social", right3 = "gold", right4 = "system",
@@ -155,3 +160,33 @@ function ns.UpgradeXPStops(p)
     xp.customGradient = stops
 end
 DaylightUI.DB.RegisterUpgrade(ns.UpgradeXPStops)
+
+-- The XP and reputation bars' own border now has its own opacity, Border color
+-- and Shadow color, starting from General's defaults.
+for _, bar in ipairs({ "xp", "rep" }) do
+    local gd, shell = DaylightUI.DB.GENERAL_DEFAULTS, ns.DEFAULTS[bar].shell
+    shell.borderAlpha = gd.borderAlpha
+    shell.borderColor, shell.borderCustom = gd.borderColor, DaylightUI.DB.Copy(gd.borderCustom)
+    shell.shadowColor, shell.shadowCustom = gd.shadowColor, DaylightUI.DB.Copy(gd.shadowCustom)
+end
+
+-- Before that, an own border took the panel's opacity: one already switched on
+-- keeps the opacity it showed.
+function ns.UpgradeShellAlpha(p)
+    if type(p) ~= "table" or p.shellAlpha1 or type(p.modules) ~= "table" then return end
+    p.shellAlpha1 = true
+    local ip = p.modules.InfoPanel
+    if type(ip) ~= "table" then return end
+    local look = type(ip.frameStyle) == "table" and ip.frameStyle or {}
+    local g = type(p.general) == "table" and p.general or {}
+    local a = tonumber(g.borderAlpha) or 1
+    if look.global == false then a = tonumber(look.borderAlpha) or 1 end
+    if a == 1 then return end
+    for _, bar in ipairs({ "xp", "rep" }) do
+        local shell = type(ip[bar]) == "table" and ip[bar].shell
+        if type(shell) == "table" and shell.own == true and (shell.borderAlpha == nil or shell.borderAlpha == 1) then
+            shell.borderAlpha = a
+        end
+    end
+end
+DaylightUI.DB.RegisterUpgrade(ns.UpgradeShellAlpha)

@@ -3,6 +3,10 @@
 
 local _, ns = ...
 
+-- copies a text color (Style.INK), since a saved color is written into its own table
+local INK = DaylightUI.Style.INK
+local function ink(c) return { c[1], c[2], c[3] } end
+
 -- Where pieces sit (spots, grow, nudge) comes from the core, shared with the nameplates.
 ns.Spots = DaylightUI.Spots
 
@@ -47,13 +51,13 @@ end
 
 ns.DEFAULTS = {
     player = { enabled = true, texts = textSlots(), namePos = "bar", nameX = 0, nameY = 0, nameColor = "global", nameCustom = { 1, 1, 1 }, percentColor = "white", percentCustom = { 1, 1, 1 }, nameLimitLen = 0, tabHeight = 16, portraitScale = 1, portraitAt = "frame", portraitIconsStay = false, width = 187, height = 43, showPower = true, powerHeight = 11, powerAt = "inside", powerWidth = 187, powerSlant = true, powerSlantBoth = false, powerSlantUnder = false, powerSlantUnderLeft = false, powerOwnAngle = false, powerLean = 0.21, showName = true, nameOnBar = false, showPercent = true,
-               slant = true, bigNumber = true, healthText = "value", percentSign = false, hideFullHealth = false, reverseFill = false, portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitDragon = false, portraitDragonColor = "class",
+               slant = true, bigNumber = true, healthText = "value", percentSign = false, hideFullHealth = false, reverseFill = false, portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitBox = "square", portraitX = 0, portraitY = 0, portraitShadowFixed = false, portraitDragon = false, portraitDragonColor = "class",
                predictHeals = true, predictAbsorbs = true, showThreat = true,
                showLevel = false, levelPos = "ring", levelX = 0, levelY = 0, showLeader = true, showResting = true, showPvP = true, pvpSize = 1, leaderSize = 1, restSize = 1, showPowerText = false, powerFormat = "value", powerPercentSign = false, hideFullPower = false, powerTextPos = "inner", healthTextPos = "inner", healthTextX = 0, healthTextY = 0, powerTextX = 0, powerTextY = 0, druidMana = true,
-               druidBars = { enabled = false, width = 94, height = 6, spacing = 2, showText = false }, costPreview = true, costColor = { 0, 0, 0 }, costAlpha = 0.45, regenSweep = "off", regenTicks = false, fade = DaylightUI.Fade.Defaults({ fullHealth = false, fullMana = false, target = true }) },
+               costPreview = true, costColor = { 0, 0, 0 }, costAlpha = 0.45, regenSweep = "off", regenTicks = false, fade = DaylightUI.Fade.Defaults({ fullHealth = false, fullMana = false, target = true }) },
     target = { enabled = true, texts = textSlots(), namePos = "bar", nameX = 0, nameY = 0, nameColor = "global", nameCustom = { 1, 1, 1 }, percentColor = "white", percentCustom = { 1, 1, 1 }, nameLimitLen = 0, tabHeight = 16, portraitScale = 1, portraitAt = "frame", portraitIconsStay = false, markerSize = 16, width = 187, height = 43, showPower = true, powerHeight = 11, powerAt = "inside", powerWidth = 187, powerSlant = true, powerSlantBoth = false, powerSlantUnder = false, powerSlantUnderLeft = false, powerOwnAngle = false, powerLean = 0.21, showName = true, nameOnBar = false, showPercent = true,
                showMarker = true, showClassification = true, slant = true, bigNumber = true, healthText = "percent", percentSign = false, hideFullHealth = false, reverseFill = false,
-               portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, predictHeals = true, predictAbsorbs = true, showThreat = true, threatTag = true,
+               portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitBox = "square", portraitX = 0, portraitY = 0, portraitShadowFixed = false, predictHeals = true, predictAbsorbs = true, showThreat = true, threatTag = true,
                -- The threat % tag (UF.LayoutThreatTag), on the frame or on its own
                -- mover. 0 height means the name tab's, 0 size fits the tag.
                threatTagAt = "frame", threatTagX = 0, threatTagY = 0, threatTagWidth = 36, threatTagHeight = 0,
@@ -65,19 +69,19 @@ ns.DEFAULTS = {
                      showPower = false, powerHeight = 4, powerTextPos = "inner", powerTextX = 0, powerTextY = 0,
                      showPowerText = false, powerFormat = "value", powerPercentSign = false, hideFullPower = false,
                      -- A portrait is off by default on the small frames, and so are its icons.
-                     portrait = "none", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitScale = 1,
+                     portrait = "none", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitBox = "square", portraitX = 0, portraitY = 0, portraitShadowFixed = false, portraitScale = 1,
                      showLevel = false, levelPos = "ring", levelX = 0, levelY = 0, showLeader = false, leaderSize = 1, showPvP = false, pvpSize = 1,
                      predictHeals = true, predictAbsorbs = true, fade = DaylightUI.Fade.Defaults() },
     pet = { enabled = true, showPercent = false, namePos = "bar", nameX = 0, nameY = 0, healthText = "percent", healthTextPos = "inner", healthTextX = 0, healthTextY = 0, percentSign = false, hideFullHealth = false, powerTextPos = "inner", powerTextX = 0, powerTextY = 0, nameColor = "global", nameCustom = { 1, 1, 1 }, percentColor = "white", percentCustom = { 1, 1, 1 }, nameLimitLen = 0, width = 94, height = 20, powerHeight = 4, showPower = true, showName = true, slant = true,
             reverseFill = false, showPowerText = false, powerFormat = "value", powerPercentSign = false, hideFullPower = false,
-            portrait = "none", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitScale = 1,
+            portrait = "none", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitBox = "square", portraitX = 0, portraitY = 0, portraitShadowFixed = false, portraitScale = 1,
             showLevel = false, levelPos = "ring", levelX = 0, levelY = 0, showLeader = false, leaderSize = 1, showPvP = false, pvpSize = 1,
             predictHeals = true, predictAbsorbs = true, fade = DaylightUI.Fade.Defaults({ fullHealth = false }), happiness = true, happinessBar = false,
             happinessLook = "square", happinessSide = "right", happinessSpot = "outleft", happinessSize = 16, happinessX = 0, happinessY = 0,
             -- The name on the bar, or with nameOnBar off, in a small tab above the frame like the others.
             nameOnBar = true, tabHeight = 14 },
     focus = { enabled = true, texts = textSlots(), namePos = "bar", nameX = 0, nameY = 0, nameColor = "global", nameCustom = { 1, 1, 1 }, percentColor = "white", percentCustom = { 1, 1, 1 }, nameLimitLen = 0, tabHeight = 16, portraitScale = 1, portraitAt = "frame", portraitIconsStay = false, markerSize = 13, powerTextPos = "inner", powerTextX = 0, powerTextY = 0, width = 153, height = 34, showPower = true, powerHeight = 7, powerAt = "inside", powerWidth = 153, powerSlant = true, powerSlantBoth = false, powerSlantUnder = false, powerSlantUnderLeft = false, powerOwnAngle = false, powerLean = 0.21, showName = true, nameOnBar = false, showPercent = true,
-              showMarker = true, slant = true, portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, predictHeals = true, predictAbsorbs = true,
+              showMarker = true, slant = true, portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitBox = "square", portraitX = 0, portraitY = 0, portraitShadowFixed = false, predictHeals = true, predictAbsorbs = true,
               showThreat = true, showLevel = true, levelPos = "ring", levelX = 0, levelY = 0, showLeader = true, showPvP = true, pvpSize = 1, leaderSize = 1, showPowerText = false, powerFormat = "value", powerPercentSign = false, hideFullPower = false, fade = DaylightUI.Fade.Defaults(),
               healthText = "percent", healthTextPos = "inner", healthTextX = 0, healthTextY = 0, percentSign = false, hideFullHealth = false, reverseFill = false },
     -- at: where it sits (CastBar.AT). "below" hangs under your frame, "above"
@@ -92,7 +96,8 @@ ns.DEFAULTS = {
     -- insideText*: its text while inside the frame (size 0 fits the power bar,
     -- X/Y nudge both texts).
     targetCastbar = { enabled = true, at = "power", x = 0, y = 0, fitFrame = true, width = 240, height = 22, showIcon = true, slant = false, slantLeft = false, slantUnder = false, slantUnderLeft = false, ownAngle = false, lean = 0.21, reverseFill = false,
-                      insideTextSize = 0, insideTextX = 0, insideTextY = 0 },
+                      insideTextSize = 0, insideTextX = 0, insideTextY = 0,
+                      shell = { own = false, borderPx = 8, cornerPx = 6, shadowPx = 4 } },   -- its own border, as a bar of its own
     -- Every cast bar's colors, fill and interrupts.
     casts = { cast = { 0.78, 0.62, 0.30 }, channel = { 0.78, 0.62, 0.30 }, locked = { 0.42, 0.42, 0.45 },
               interrupted = { 0.52, 0.17, 0.15 }, flash = true,
@@ -111,14 +116,16 @@ ns.DEFAULTS = {
               -- of { name, icon, color }, matched by name (every rank).
               spellColors = {} },
     -- The focus cast bar: inside its frame over the power bar, or its own.
-    focusCastbar = { enabled = true, at = "power", x = 0, y = 0, fitFrame = true, width = 200, height = 20, showIcon = true, slant = false, slantLeft = false, slantUnder = false, slantUnderLeft = false, ownAngle = false, lean = 0.21, reverseFill = false },
+    focusCastbar = { enabled = true, at = "power", x = 0, y = 0, fitFrame = true, width = 200, height = 20, showIcon = true, slant = false, slantLeft = false, slantUnder = false, slantUnderLeft = false, ownAngle = false, lean = 0.21, reverseFill = false,
+                     shell = { own = false, borderPx = 8, cornerPx = 6, shadowPx = 4 } },
     -- Each party member's cast bar (PartyCasts.lua): inside the frame over the
     -- power bar ("power"), hung under it and sliding out ("slide"), or its own
     -- bar beside the frame ("free", with spot right|left|below|above and x/y).
     -- insideTextSize: its text inside the frame (0 fits the power bar).
     partyCastbar = { enabled = true, at = "power", spot = "right", x = 0, y = 0, width = 140, height = 10, showIcon = true,
                      slant = false, slantLeft = false, slantUnder = false, slantUnderLeft = false,
-                     insideTextSize = 0, reverseFill = false },
+                     insideTextSize = 0, reverseFill = false,
+                     shell = { own = false, borderPx = 8, cornerPx = 6, shadowPx = 4 } },
     -- The target's and focus's own cast bar colors.
     targetCasts = { cast = { 0.78, 0.62, 0.30 }, channel = { 0.78, 0.62, 0.30 }, locked = { 0.42, 0.42, 0.45 },
                     interrupted = { 0.52, 0.17, 0.15 }, classColor = false, customGradient = DaylightUI.Style.DefaultStops() },
@@ -131,6 +138,14 @@ ns.DEFAULTS = {
               colors = { main = { 0.80, 0.68, 0.46 }, off = { 0.62, 0.56, 0.46 }, ranged = { 0.50, 0.66, 0.52 },
                          queued = { 0.86, 0.44, 0.32 } },
               fade = DaylightUI.Fade.Defaults() },
+    -- Druid form bars (DruidBars.lua): the rage and energy each form will start
+    -- with, and mana in a form. Their own page, settings and unlock handle.
+    druid = { enabled = false, layout = "under", attach = true, width = 0, height = 12, spacing = 2, growUp = false, reverseFill = false,
+              shell = { own = false, borderPx = 1, cornerPx = 2, shadowPx = 2 },
+              slant = true, slantLeft = false, slantUnder = false, slantUnderLeft = false, ownAngle = false, lean = 0.21,
+              fill = "pair", colors = { mana = { 0.22, 0.42, 0.86 }, rage = { 0.86, 0.24, 0.18 }, energy = { 0.92, 0.80, 0.30 } },
+              faintAlpha = 0.3, showText = true, textFormat = "value", showLabel = true, textSize = 10, iconSize = 16,
+              showMana = true, showRage = true, showEnergy = true, showFormBar = false, furor = "auto" },
     combo = { enabled = true, size = 14, fullRed = true,
         height = 0, gap = 3, x = 0, y = 0,
         color = { 1.0, 0.82, 0.25 }, fullColor = { 0.95, 0.22, 0.2 },
@@ -138,7 +153,7 @@ ns.DEFAULTS = {
         slantOuter = false, slantUnder = false, slantUnderOuter = false,
         side = "below", align = "inner", stretch = false },
     party = { enabled = true, texts = textSlots(), nameColor = "global", nameCustom = { 1, 1, 1 }, percentColor = "white", percentCustom = { 1, 1, 1 }, nameLimitLen = 0, tabHeight = 16, portraitScale = 1, markerSize = 13, powerTextPos = "inner", width = 170, height = 34, showPower = true, powerHeight = 7, spacing = 38, showName = true, nameOnBar = false,
-              showPercent = true, slant = true, bigNumber = true, healthText = "percent", percentSign = false, hideFullHealth = false, reverseFill = false, portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true,
+              showPercent = true, slant = true, bigNumber = true, healthText = "percent", percentSign = false, hideFullHealth = false, reverseFill = false, portrait = "class", portraitRing = "class", portraitShape = "round", portraitLook = "socket", portraitRingWidth = "normal", portraitRingLine = true, portraitBox = "square", portraitX = 0, portraitY = 0, portraitShadowFixed = false,
               showMarker = true, predictHeals = true, predictAbsorbs = true, showThreat = true,
               showLevel = true, levelPos = "ring", levelX = 0, levelY = 0, showLeader = true, showPvP = true, pvpSize = 1, leaderSize = 1, leaderPx = 11, showPowerText = false, powerFormat = "value", powerPercentSign = false, hideFullPower = false, healthTextPos = "inner", healthTextX = 0, healthTextY = 0, powerTextX = 0, powerTextY = 0,
               fade = DaylightUI.Fade.Defaults(), showRole = true,
@@ -204,7 +219,10 @@ ns.DEFAULTS = {
               showRez = true, rezPos = "left", rezSize = 18, rezX = 0, rezY = 0, roleHideDamage = false, roleHideInCombat = false, leaderHideInCombat = false,
              showLeader = true, fade = DaylightUI.Fade.Defaults(), healthText = "percent", healthTextPos = "inner", healthTextX = 0, healthTextY = 0, percentSign = false, hideFullHealth = false, showRole = true,
              targetMark = true, targetMarkColor = "accent", targetMarkCustom = { 1, 1, 1 },
-             privateAuras = true },
+             privateAuras = true,
+             -- Pets as tiles of their own beside the raid (RaidPets.lua): at right|left|free,
+             -- the raid tile's size plus the extras.
+             pets = { show = false, at = "right", perLine = 5, extraWidth = 0, extraHeight = 0 } },
     raidText = { name = 10, percent = 10 },
     portraits = { icons = "daylight", classIcons = {} },   -- a pick per class token
     range = { enabled = true, alpha = 0.45, groupOwn = false, alphaGroup = 0.45, spell = "none" },
@@ -224,8 +242,8 @@ ns.DEFAULTS = {
                            buffSize = 20, maxBuffs = 8, debuffSpacing = 3, buffSpacing = 3, debuffRows = 2, buffRows = 2, debuffPerRow = 0, buffPerRow = 0,
                            debuffTimeSize = 12, buffTimeSize = 9, debuffCountSize = 10, buffCountSize = 10,
                            debuffFilter = "all", debuffTimers = true, buffTimers = true, debuffShortTimers = false, buffShortTimers = false,
-                           debuffSwipe = false, buffSwipe = false, debuffTips = true, buffTips = true },
-                 fade = DaylightUI.Fade.Defaults({ mode = "ooc", target = true, delay = 2, mouseover = false }) },
+                           debuffSwipe = false, buffSwipe = false, debuffTips = true, buffTips = true, buffFilter = "all" },
+                 fade = DaylightUI.Fade.Defaults({ mode = "ooc", target = true, delay = 2 }) },
     -- Spot, grow and nudge (Spots.lua) for each row. Both over the frame,
     -- side by side: buffs from the left end, debuffs from the right, as on
     -- every frame.
@@ -263,7 +281,7 @@ ns.DEFAULTS = {
                     buffSize = 16, maxBuffs = 8, debuffSpacing = 3, buffSpacing = 3, debuffRows = 2, buffRows = 2, debuffPerRow = 0, buffPerRow = 0,
                     debuffTimeSize = 12, buffTimeSize = 9, debuffCountSize = 10, buffCountSize = 10,
                     debuffFilter = "all", debuffTimers = true, buffTimers = true, debuffShortTimers = false, buffShortTimers = false,
-                    debuffSwipe = false, buffSwipe = false, debuffTips = true, buffTips = true },
+                    debuffSwipe = false, buffSwipe = false, debuffTips = true, buffTips = true, buffFilter = "all" },
     -- Text sizes per frame. Party and raid share theirs.
     playerText = { name = 12, percent = 11, big = 20, power = 0 },
     targetText = { name = 12, percent = 11, big = 20, power = 0 },
@@ -278,8 +296,12 @@ ns.DEFAULTS = {
     colors = { health = "classGradient", mirrorGradient = true, healthColor = { 0.35, 0.75, 0.35 }, backBrightness = 0.4,
                healthGradient = DaylightUI.Style.DefaultStops(), powerGradient = DaylightUI.Style.DefaultStops(),
                power = "gradient", powerColor = { 0.3, 0.5, 0.95 }, name = "white",
+               -- A warrior's own rage in a color per stance (Colors.lua).
+               rageStance = false, rageBattle = { 0.95, 0.28, 0.2 }, rageDefensive = { 0.38, 0.6, 0.92 },
+               rageBerserker = { 1.0, 0.6, 0.16 },
                threat = "health", threatColor = { 0.92, 0.2, 0.18 }, threatWarn = { 1.0, 0.55, 0.12 },
                healColor = { 0.55, 0.95, 0.6 }, absorbColor = { 0.85, 0.92, 1.0 }, absorbStyle = "stripes", overheal = true,
+               ownHealPaint = "heals", ownHealColor = { 0.5, 1, 0 }, healAbsorbs = false, healAbsorbColor = ink(INK.BAD),
                overshield = true, overshieldReverse = false, overshieldPaint = "shield",
                overshieldColor = { 0.85, 0.92, 1.0 }, overshieldStyle = "shield",
                dotTint = { 0, 0, 0, 0.45 },
@@ -305,7 +327,7 @@ for _, k in ipairs(ns.MEDIA_FRAMES) do
 end
 -- The target's threat % tag. "general" uses the frame's health font.
 ns.DEFAULTS.target.media.threatFont = G
-for _, k in ipairs({ "playerCastbar", "targetCastbar", "focusCastbar", "partyCastbar", "swing" }) do
+for _, k in ipairs({ "playerCastbar", "targetCastbar", "focusCastbar", "partyCastbar", "swing", "druid" }) do
     ns.DEFAULTS[k].media = { bar = G, barBack = G, font = G }
 end
 -- Each cast bar's two texts, set on their own: the spell name and the time.
@@ -374,12 +396,15 @@ end
 -- Each end of a frame is set on its own (Options.EndRows): slant angles the
 -- inner end (the one the bars fill toward), slantOuter the outer one, and
 -- slantUnder / slantUnderOuter flip that end so its bottom corner sticks out.
+-- ownAngle gives the frame its own angle, lean (the cut as a share of its
+-- height); off, it follows the shared Slant angle (UF.FrameSlope).
 -- Frames copied from these (raid sizes, arena, focus target, party targets)
 -- take them along.
 ns.END_FRAMES = { "player", "target", "targettarget", "pet", "focus", "party", "partyPet", "raid" }
 for _, k in ipairs(ns.END_FRAMES) do
     local d = ns.DEFAULTS[k]
     d.slantOuter, d.slantUnder, d.slantUnderOuter = false, false, false
+    d.ownAngle, d.lean = false, 0.21
 end
 
 -- The name tab's own look and placement (Daylight style; UF.TabLook, UF.PlaceTab).
@@ -562,6 +587,26 @@ ns.BARFX_FRAMES = { "player", "target", "focus", "pet", "targettarget", "focusta
 for _, k in ipairs(ns.BARFX_FRAMES) do
     ns.DEFAULTS[k].barFx = { health = DaylightUI.BarFx.Defaults(), power = DaylightUI.BarFx.Defaults() }
 end
-for _, k in ipairs({ "playerCastbar", "targetCastbar", "focusCastbar", "partyCastbar", "swing" }) do
+for _, k in ipairs({ "playerCastbar", "targetCastbar", "focusCastbar", "partyCastbar", "swing", "druid" }) do
     ns.DEFAULTS[k].barFx = DaylightUI.BarFx.Defaults()
+end
+
+-- A piece's own border (its shell with own on) also has its own opacity,
+-- Border color and Shadow color, starting from General's defaults.
+do
+    local gd = DaylightUI.DB.GENERAL_DEFAULTS
+    local function colorsIn(t)
+        for k, v in pairs(t) do
+            if type(v) == "table" then
+                if k == "shell" and type(v.own) == "boolean" then
+                    v.borderAlpha = gd.borderAlpha
+                    v.borderColor, v.borderCustom = gd.borderColor, DaylightUI.DB.Copy(gd.borderCustom)
+                    v.shadowColor, v.shadowCustom = gd.shadowColor, DaylightUI.DB.Copy(gd.shadowCustom)
+                else
+                    colorsIn(v)
+                end
+            end
+        end
+    end
+    colorsIn(ns.DEFAULTS)
 end

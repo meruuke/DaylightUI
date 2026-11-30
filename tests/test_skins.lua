@@ -1,4 +1,5 @@
 local stub = require("stub")
+local LW = require("lfgworld")
 
 -- The game's NPC windows, as far as the skins touch them.
 local function window(name)
@@ -225,14 +226,14 @@ T.test("skins: a button keeps the Daylight font under the mouse, after it and wh
     local label = b:GetFontString()
     local file, size = label:GetFont()
     T.eq(file, Style.FONT, "dressed in the Daylight font")
-    local function same(why)
+    local function same(why, ink)
         local f, s = label:GetFont()
         T.eq(f, file, why); T.eq(s, size, why .. ", same size")
-        T.rgb(label.__textColor, W.BUTTON.text, why .. ", the button's ink")
+        T.rgb(label.__textColor, ink or W.BUTTON.text, why .. ", the button's ink")
     end
     stub.MouseEnter(b); same("under the mouse")
     stub.MouseLeave(b); same("after the mouse leaves")
-    b:Disable(); same("disabled")
+    b:Disable(); same("disabled", Style.INK.OFF)
     b:Enable(); same("enabled again")
     -- The player picks another font: the hover font follows it.
     DaylightUI:Set("general", "font", "fira")
@@ -2896,6 +2897,7 @@ T.test("skins: world map pins show entrances, your flight masters and boats, mer
             T.near(x, 530, 0.01); T.near(y, -119, 0.01)
             local r, g = b.icon:GetVertexColor()
             T.eq(r, 1, "the raid icon wears its own colors")
+            T.eq(b.pin.lines[1][3], "raid", "the line keeps its kind, for the level range")
         end
         if b.pin.kind == "flight" then
             local r = b.icon:GetVertexColor()
@@ -2957,11 +2959,87 @@ T.test("skins: world map pins show entrances, your flight masters and boats, mer
     T.eq(got[1].pin.kind, "dungeon")
     T.eq(got[1].pin.lines[1][1], "Excavation Site: Wetlands")
     T.near(got[1].pin.x, 0.534, 0.0001)
+    -- A dungeon the client's Map table doesn't list yet has no instance id: the
+    -- game isn't asked for its name (it would name the zone you're in).
+    C_Map.GetMapInfo = function(id)
+        if id == 1449 then return { mapType = 3, name = "Un'Goro Crater" } end
+        return info(id)
+    end
+    local realZone = _G.GetRealZoneText
+    _G.GetRealZoneText = function(id) if type(id) ~= "number" then return "Wetlands" end return realZone(id) end
+    f.mapID = 1449
+    P.MapSet()
+    got = {}
+    for _, b in ipairs(shown()) do
+        if b.pin.family == "instance" then got[#got + 1] = b end
+    end
+    _G.GetRealZoneText = realZone
+    T.eq(#got, 1, "Shaper's Terrace's entrance")
+    T.eq(got[1].pin.lines[1][1], "Shaper's Terrace", "its own name")
+    T.near(got[1].pin.y, 0.061, 0.0001)
     -- With every switch off the pins are hidden and nothing is polled.
     DaylightUI:Set("Skins", "mapDungeons", false)
     DaylightUI:Set("Skins", "mapTravel", false)
     stub.RunTimers()
     T.eq(P.frame:IsShown(), false)
+end)
+
+-- A dungeon's or raid's levels after its line on the entrance's tooltip
+-- (MapLevels.InstanceText): the group finder's suggested levels for the activity
+-- of that name, colored for your level.
+T.test("skins: an entrance's tooltip line gets the group finder's level range", function()
+    local unitLevel = _G.UnitLevel
+    login(function() LW.world({ level = 15 })() end)
+    local Levels = stub.skins.MapLevels
+    local function plain(t) return (t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+    -- Raids aren't in the group finder on Forever: the game's older dungeon list has them
+    -- (name, type, subtype, min, max, recommended, recommended range). It is read once.
+    LW.DUNGEONS = {
+        [47] = { "Blackwing Lair", 2, 2, 60, 60, 60, 60, 60 },
+        [3] = { "Ragefire Chasm", 1, 1, 8, 20, 13, 13, 18 },
+        [45] = { "Onyxia", 2, 2, 60, 60, 60, 60, 60 },
+        [46] = { "Wailing", 1, 1, 15, 25, 20, 15, 25 },
+    }
+    local scans = 0
+    local ask = _G.GetLFGDungeonInfo
+    _G.GetLFGDungeonInfo = function(...) scans = scans + 1; return ask(...) end
+    T.eq(plain(Levels.InstanceText("Ragefire Chasm", 15)), " (13-18)", "read from the group finder")
+    T.eq(plain(Levels.InstanceText("Molten Core", 60)), " (60)", "a raid for one level")
+    T.eq(Levels.InstanceText("Ruins of Lordaeron", 15), "", "no matching activity: left as it was")
+    T.eq(Levels.InstanceText(nil, 15), "")
+    T.truthy(Levels.InstanceText("Ragefire Chasm", 15):find("|c%x%x%x%x%x%x%x%x"), "colored")
+    -- The game's own color for a level (not in the stub): red below the range, yellow inside it.
+    local get = _G.GetQuestDifficultyColor
+    _G.GetQuestDifficultyColor = function() return QuestDifficultyColors.impossible end
+    T.truthy(Levels.InstanceText("Ragefire Chasm", 5) ~= Levels.InstanceText("Ragefire Chasm", 15), "by how hard it is for you")
+    _G.GetQuestDifficultyColor = get
+    -- Whatever the game suggests, not a list of ours.
+    LW.ACTIVITIES[798].minLevelSuggestion, LW.ACTIVITIES[798].maxLevelSuggestion = 14, 20
+    stub.lfg.Data.Forget()
+    T.eq(plain(Levels.InstanceText("Ragefire Chasm", 15)), " (14-20)", "follows the group finder")
+    LW.ACTIVITIES[798].minLevelSuggestion, LW.ACTIVITIES[798].maxLevelSuggestion = 13, 18
+    stub.lfg.Data.Forget()
+    -- The older dungeon list does not change while you play: a group finder update
+    -- (Data.Forget) does not scan its 3000 ids again.
+    T.truthy(scans > 0, "the list was read")
+    local before = scans
+    stub.lfg.Data.Forget()
+    Levels.InstanceText("Ruins of Lordaeron", 15); Levels.InstanceText("Blackwing Lair", 60, true)
+    T.eq(scans, before, "kept across a group finder update")
+    T.eq(plain(Levels.InstanceText("Blackwing Lair", 60)), " (60)", "a raid from the game's dungeon list")
+    T.eq(plain(Levels.InstanceText("Ragefire Chasm", 15)), " (13-18)", "the group finder first")
+    T.eq(plain(Levels.InstanceText("Onyxia's Lair", 60, true)), " (60)", "a raid: the list's short name is inside the zone's")
+    T.eq(Levels.InstanceText("Onyxia's Lair", 60), "", "a dungeon never takes a name that is only inside another")
+    T.eq(Levels.InstanceText("The Wailing Caverns", 20), "", "so a dungeon the group finder lacks isn't matched by a part of its name")
+    _G.GetLFGDungeonInfo = ask
+    LW.DUNGEONS = {}
+    stub.lfg.Data.Forget()
+    -- No switch of its own: the zone levels one leaves it alone.
+    DaylightUI:Set("Skins", "mapLevels", false)
+    T.eq(plain(Levels.InstanceText("Ragefire Chasm", 15)), " (13-18)", "the zone levels switch leaves it alone")
+    DaylightUI:Set("Skins", "mapLevels", true)
+    _G.UnitLevel = unitLevel   -- the group finder's fake game is gone
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
 -- The zone under the mouse on a continent map gets its level range after its
@@ -3868,6 +3946,31 @@ T.test("window scale: Ctrl + wheel sizes a game window, kept and put back, never
     T.isnil(DaylightUI:Get("Skins", "windowScales").DemoGamePanel)
     _G.IsControlKeyDown = nil
     _G.UIPanelWindows.DemoGamePanel = nil
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- When the UI scale changes (the client puts its own on just after login), the
+-- game sets every open panel back to scale 1 through its panel delegate, which
+-- calls no UpdateUIPanelPositions. The Escape menu opened then grew to the
+-- game's size until it was opened again.
+T.test("window scale: an open game window keeps its size when the UI scale changes", function()
+    stub.Load({ skins = true, before = function()
+        stub.PanelManager({ DemoMenuPanel = { area = "center", pushable = 0 } })
+    end })
+    local f = CreateFrame("Frame", "DemoMenuPanel", UIParent)
+    f:SetSize(300, 400)
+    f:Hide()
+    stub.FireEvent("ADDON_LOADED", "Blizzard_Demo")
+    stub.RunTimers()
+    DaylightUI:Get("Skins", "windowScales").DemoMenuPanel = 0.8
+    DaylightUI:Set("general", "scale", 0.9)
+    stub.RunTimers()
+    ShowUIPanel(f)
+    T.near(f:GetScale(), 0.72, 1e-6, "its own size times the Daylight UI scale")
+    stub.FireEvent("UI_SCALE_CHANGED")
+    stub.RunTimers()
+    T.near(f:GetScale(), 0.72, 1e-6, "still its size after the game's refit")
+    UIPanelWindows.DemoMenuPanel = nil
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
@@ -5141,4 +5244,25 @@ T.test("bar ends: the breath bar's ends each on their own, its fill leans with t
     DaylightUI:Set("Skins", "breathSlant", false)
     T.eq(Style.GetSlant(h).side, "left", "the left end alone")
     T.falsy(Style.GetFillAngle(h.bar), "the fill square toward a straight end")
+end)
+
+T.test("skins: the Slant angle leans the breath bar's end, live, at any angle up to 45 degrees", function()
+    local t
+    local S = login(function()
+        local c = CreateFrame("Frame", "MirrorTimerContainer", UIParent)
+        t = CreateFrame("Frame", nil, c)
+        t.StatusBar = CreateFrame("StatusBar", nil, t)
+        t.Text = t:CreateFontString()
+        t.Setup = function() end
+        c.mirrorTimers = { t }
+    end)
+    local Style, Pixel = DaylightUI.Style, DaylightUI.Pixel
+    local h = S.Breath.holders[t]
+    local H = h:GetHeight()
+    T.near(Style.GetSlant(h).cut, Pixel.Snap(h, H * 0.6), 1e-6, "60% by default, as ever")
+    DaylightUI:Set("Skins", "barSlant", 1)
+    T.near(Style.GetSlant(h).cut, Pixel.Snap(h, H), 1e-6, "100%: as wide as the bar is tall")
+    DaylightUI:Set("Skins", "barSlant", 0.1)
+    T.near(Style.GetSlant(h).cut, Pixel.Snap(h, H * 0.1), 1e-6, "10%: nearly square")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

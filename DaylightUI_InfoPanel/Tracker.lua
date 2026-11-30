@@ -59,6 +59,17 @@ local function moved()
     return DUI.DB.Positions()[Tracker.MOVER]
 end
 
+-- Daylight UI's own tracker is plain frames, so it may move in a fight. Its
+-- quest item buttons are secure and placed in screen spots, and the game won't
+-- move them until the fight ends: while one shows, the list waits too, or it
+-- would slide away from its buttons. Unknown (no Quests module): it waits.
+local function itemsShown()
+    local shown = DUI.QuestItemsShown
+    return type(shown) ~= "function" or shown() == true
+end
+local function held() return InCombatLockdown() and itemsShown() end
+Tracker.Held = held
+
 -- Under the panel, where the tracker's corner goes: in UIParent units from the screen's bottom-left. nil until the
 -- panel has a place.
 -- With the meter below the map, also under the meter windows docked there.
@@ -69,8 +80,18 @@ local function underPanel()
     local panel = P.panel
     if not (panel and panel:GetRight() and panel:GetBottom()) then return nil end
     local s = panel:GetEffectiveScale() / UIParent:GetEffectiveScale()
-    local bottom = panel:GetBottom() * s - P.GAP
+    -- The fold tab on the panel's bottom edge hangs below it: start under the tab.
+    local tab = (P.tabBelow or 0) * s
+    local bottom = panel:GetBottom() * s - P.GAP - tab
     local MF = ns.MeterFrame
+    -- A fight starting: the meter may be on its way out (shown only in a fight),
+    -- and with item buttons beside it the list can't follow it once the fight
+    -- locks them. It goes straight to where the meter will end up.
+    local g, slide = P.geo, P.slide
+    if P.inCombat and itemsShown() and g and g.column and g.panelOn and P.side == "below" and slide and slide.goal
+        and slide.goal ~= slide.p and panel:GetTop() then
+        bottom = (panel:GetTop() - (g.base + slide.goal * g.room)) * s - P.GAP - tab
+    end
     if Tracker.Replaced() then
         bottom = bottom - (MF.chain or MF.DockedHeight(true))
     else
@@ -172,11 +193,26 @@ local function followOwn(pos, room)
     local ax = ownX(x)
     local cx = ax - h:GetWidth() / 2 - UIParent:GetWidth() / 2
     local cy = y - h:GetHeight() / 2 - UIParent:GetHeight() / 2
-    if not follows(Tracker.OWN_MOVER, saved, cx, cy) then return end
-    local right = UIParent:GetWidth() / 2 + saved[1] + h:GetWidth() / 2
-    local top = UIParent:GetHeight() / 2 + saved[2] + h:GetHeight() / 2
-    local atX = math.abs(right - x) < 1 or math.abs(right - (x - Tracker.EDGE)) < 1 or math.abs(right - ax) < 1
-    if atX and math.abs(top - y) <= room + 1 then
+    local function edges()
+        return UIParent:GetWidth() / 2 + saved[1] + h:GetWidth() / 2,
+            UIParent:GetHeight() / 2 + saved[2] + h:GetHeight() / 2
+    end
+    local function lined(right)
+        return math.abs(right - x) < 1 or math.abs(right - (x - Tracker.EDGE)) < 1 or math.abs(right - ax) < 1
+    end
+    -- Dropped with its top flush on the panel's bottom edge and its right edge
+    -- lined up (where the magnet puts it): the player wants it hanging there,
+    -- so it hangs from the anchor again and follows the meter.
+    local panel = ns.Panel.panel
+    local flush = false
+    if DUI.Movers.Valid(saved) and panel and panel:GetBottom() then
+        local right, top = edges()
+        local s = panel:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        flush = lined(right) and math.abs(top - panel:GetBottom() * s) <= 1
+    end
+    if not flush and not follows(Tracker.OWN_MOVER, saved, cx, cy) then return end
+    local right, top = edges()
+    if flush or (lined(right) and math.abs(top - y) <= room + 1) then
         pos[Tracker.OWN_MOVER] = nil
         if DUI.Movers.Get(Tracker.OWN_MOVER) then DUI.Movers.Apply(Tracker.OWN_MOVER) end
     end
@@ -197,8 +233,9 @@ function Tracker.FollowStrip()
 end
 
 -- Daylight UI's own tracker hangs from the anchor, so moving it moves the list.
--- Its quest item buttons can't follow in a fight, so nothing here moves it
--- then: a glide under way stops and the rest waits for the fight's end.
+-- Its quest item buttons can't follow in a fight, so while one shows nothing
+-- here moves it then: a glide under way stops and the rest waits for the
+-- fight's end. Without them the list follows in the fight too.
 Tracker.GLIDE = "infopanel:trackerAnchor"
 local function setAnchor(x, y)
     anchor.x, anchor.y = x, y
@@ -216,7 +253,7 @@ local function glideAnchor(x, y, glide)
         return
     end
     DUI.Motion.Tween(Tracker.GLIDE, 0, 1, DUI.Motion.NORMAL, function(t)
-        if InCombatLockdown() then
+        if held() then
             DUI.Motion.Tween(Tracker.GLIDE, 0, 0, 0)
             anchor.goalX, anchor.goalY = nil, nil
             DUI.AfterCombat(Tracker.PlaceAnchor, "tracker:anchor")
@@ -227,9 +264,9 @@ local function glideAnchor(x, y, glide)
 end
 
 -- Each step of the meter's slide or of the docked windows coming and going:
--- the list keeps right under them, out of a fight.
+-- the list keeps right under them, in a fight too unless item buttons show.
 function Tracker.Follow()
-    if not Tracker.Replaced() or anchor.x == nil or InCombatLockdown() then return end
+    if not Tracker.Replaced() or anchor.x == nil or held() then return end
     Tracker.PlaceAnchor(true)
 end
 
@@ -254,7 +291,10 @@ function Tracker.PlaceAnchor(follow)
     local first = anchor.x == nil
     if Tracker.Replaced() then
         if not moved() then x = ownX(cx) end
-        glideAnchor(x, y, follow ~= true and not first and DUI.Movers.unlocked ~= true)
+        -- No glide as a fight starts with item buttons showing: its steps would
+        -- run in the fight, where the list can't move.
+        glideAnchor(x, y, follow ~= true and not first and DUI.Movers.unlocked ~= true
+            and not (ns.Panel.inCombat and itemsShown()))
         -- The minimap's frame changed size (its Size, border or padding): the
         -- tracker matching it takes the new width.
         local _, br, _, mr = Tracker.MapSpan()

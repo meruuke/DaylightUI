@@ -233,17 +233,17 @@ T.test("info panel: Below, the quest tracker glides down with the meter and the 
     settle()
     Tr.Apply(DUI:Get("InfoPanel", "tracker"))
     glide()
-    T.near(y(), P.panel:GetBottom() - P.GAP, 0.01, "under the panel with the meter out")
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "under the panel with the meter out")
     -- Folding: the tracker comes up with the meter, step by step.
     local open = y()
     DUI:Set("InfoPanel", "meter.enabled", false)
     stub.RunOnUpdate(P.slide.driver, P.SLIDE / 2)
     T.truthy(y() > open, "on its way up")
-    T.near(y(), P.panel:GetBottom() - P.GAP, 0.01, "right under the meter's edge mid-slide")
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "right under the meter's edge mid-slide")
     settle()
     glide()
     local folded = y()
-    T.near(folded, P.panel:GetBottom() - P.GAP, 0.01, "under the folded panel")
+    T.near(folded, P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "under the folded panel")
     -- A window docked under the panel: the tracker goes under it.
     local id = ns.Windows.Add("damage")
     stub.RunTimers()
@@ -259,7 +259,148 @@ T.test("info panel: Below, the quest tracker glides down with the meter and the 
     T.eq(y(), before, "held in the fight")
     stub.LeaveCombat()
     glide()
-    T.near(y(), P.panel:GetBottom() - P.GAP - h - MF.GAP, 0.01, "after it, under the meter and the window")
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow - h - MF.GAP, 0.01, "after it, under the meter and the window")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- A player's report: opening the meter in a fight left the tracker under it
+-- until the fight ended. With no quest item button showing nothing beside the
+-- list is locked, so it follows the meter in the fight; with one it still waits.
+T.test("info panel: Below, the quest tracker follows the meter opened in a fight unless item buttons show", function()
+    local DUI = login()
+    local ns = stub.infopanel
+    local P, Tr = ns.Panel, ns.Tracker
+    DUI.questsOwnTracker = true
+    local items = false
+    DUI.QuestItemsShown = function() return items end
+    function P.panel:GetRight() return 1900 end
+    function P.panel:GetBottom() return 1000 - self:GetHeight() end
+    function P.panel:GetTop() return 1000 end
+    local function y() return select(5, Tr.anchor:GetPoint(1)) end
+    local function glide() local d = DUI.Motion.Driver(); if d then stub.RunOnUpdate(d, 1) end end
+    DUI:Set("InfoPanel", "map.meterSide", "below")
+    DUI:Set("InfoPanel", "meter.enabled", false)
+    settle()
+    Tr.Apply(DUI:Get("InfoPanel", "tracker"))
+    glide()
+    local folded = y()
+    stub.FireEvent("PLAYER_REGEN_DISABLED")
+    stub.EnterCombat()
+    P.arrow:GetScript("OnClick")(P.arrow)
+    stub.RunOnUpdate(P.slide.driver, P.SLIDE / 2)
+    T.truthy(y() < folded, "on its way down with the meter, in the fight")
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "right under the meter's edge mid-slide")
+    settle()
+    glide()
+    T.truthy(P.slide.p > 0.99, "the meter is out")
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "under the open meter, still in the fight")
+    -- An item button beside the list: folding the meter leaves the list where it is.
+    items = true
+    local open = y()
+    P.arrow:GetScript("OnClick")(P.arrow)
+    settle()
+    glide()
+    T.eq(y(), open, "held while an item button shows")
+    stub.LeaveCombat()
+    glide()
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "after the fight, under the folded meter")
+    DUI.QuestItemsShown = nil
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- A player's report: with the meter under the map, the fold tab on the panel's
+-- bottom edge hung over the tracker's All / This zone buttons, and the tracker
+-- covered it. Whatever hangs under the panel starts below the tab.
+T.test("info panel: Below, the quest tracker and docked windows never sit on the fold tab", function()
+    local DUI = login()
+    local ns = stub.infopanel
+    local P, Tr, MF = ns.Panel, ns.Tracker, ns.MeterFrame
+    DUI.questsOwnTracker = true
+    function P.panel:GetRight() return 1900 end
+    function P.panel:GetBottom() return 1000 - self:GetHeight() end
+    function P.panel:GetTop() return 1000 end
+    local function y() return select(5, Tr.anchor:GetPoint(1)) end
+    local function glide() local d = DUI.Motion.Driver(); if d then stub.RunOnUpdate(d, 1) end end
+    -- The tab's bottom edge, from where it's really placed.
+    local function tabBottom()
+        local at, rel, relAt, _, dy = P.arrow:GetPoint(1)
+        T.eq(at, "TOP"); T.eq(rel, P.panel); T.eq(relAt, "BOTTOM", "on the panel's bottom edge")
+        return P.panel:GetBottom() + dy - P.arrow:GetHeight()
+    end
+    local function clear(what)
+        T.truthy(P.arrow:IsShown(), what .. ": the tab shows")
+        T.truthy(y() <= tabBottom() - P.GAP + 0.01, what .. ": the tracker's top is under the tab")
+    end
+    DUI:Set("InfoPanel", "map.meterSide", "below")
+    settle()
+    Tr.Apply(DUI:Get("InfoPanel", "tracker"))
+    glide()
+    clear("meter open")
+    DUI:Set("InfoPanel", "meter.enabled", false)
+    settle()
+    glide()
+    clear("meter folded")
+    -- Shown only in a fight: at the pull it comes out and the tracker goes under it.
+    DUI:Set("InfoPanel", "meter.enabled", true)
+    DUI:Set("InfoPanel", "meter.inCombat", true)
+    settle()
+    glide()
+    stub.FireEvent("PLAYER_REGEN_DISABLED")
+    stub.EnterCombat()
+    stub.RunOnUpdate(P.slide.driver, P.SLIDE * 2)
+    glide()
+    clear("in a fight")
+    stub.LeaveCombat()
+    settle()
+    glide()
+    -- A window docked under the panel starts under the tab too.
+    DUI:Set("InfoPanel", "meter.inCombat", false)
+    settle()
+    local id = ns.Windows.Add("damage")
+    stub.RunTimers()
+    glide()
+    local p = { MF.hosts[id].frame:GetPoint(1) }
+    T.eq(p[2], P.holder)
+    T.truthy(p[5] <= -P.TAB[1] - MF.GAP + 0.01, "the docked window's top is under the tab")
+    clear("under the docked window")
+    -- Above the map with the experience bar on top, the tab is on the bottom edge as well.
+    MF.hosts[id].dead = true
+    DUI:Set("InfoPanel", "map.meterSide", "above")
+    settle()
+    glide()
+    T.eq(P.tabEdge, "BOTTOM")
+    T.truthy(y() <= tabBottom() - P.GAP + 0.01, "above: the tracker's top is under the tab")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- A meter shown only in a fight slides out at the pull, when the quest item
+-- buttons can no longer move: the tracker goes straight to where the meter
+-- ends up, before the fight locks it, rather than staying over the meter.
+T.test("info panel: Below, a meter that comes out at a pull has the quest tracker under it for the fight", function()
+    local DUI = login()
+    local ns = stub.infopanel
+    local P, Tr = ns.Panel, ns.Tracker
+    DUI.questsOwnTracker = true
+    function P.panel:GetRight() return 1900 end
+    function P.panel:GetBottom() return 1000 - self:GetHeight() end
+    function P.panel:GetTop() return 1000 end
+    local function y() return select(5, Tr.anchor:GetPoint(1)) end
+    local function glide() local d = DUI.Motion.Driver(); if d then stub.RunOnUpdate(d, 1) end end
+    DUI:Set("InfoPanel", "map.meterSide", "below")
+    DUI:Set("InfoPanel", "meter.inCombat", true)
+    settle()
+    Tr.Apply(DUI:Get("InfoPanel", "tracker"))
+    glide()
+    local folded = y()
+    T.near(folded, P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "under the folded panel out of a fight")
+    -- The game's lockdown starts right after PLAYER_REGEN_DISABLED; the fake
+    -- game's EnterCombat reports it during the event already.
+    stub.FireEvent("PLAYER_REGEN_DISABLED")
+    stub.EnterCombat()
+    stub.RunOnUpdate(P.slide.driver, P.SLIDE * 2)
+    glide()
+    T.truthy(P.slide.p > 0.99, "the meter is out")
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow, 0.01, "the tracker is under it for the fight")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
@@ -2139,7 +2280,14 @@ T.test("info panel: faded out, the minimap's quest areas go with it and come bac
     stub.Advance(3)
     settle()
     T.near(Minimap:GetAlpha(), 0.3, 0.01, "part faded")
-    T.truthy(areasShow(), "part faded: still in sight")
+    -- They can't fade with it (they ignore its alpha): at full strength over a map
+    -- mostly faded they look like they float (a player's screenshot), so they go.
+    T.falsy(areasShow(), "faded below half: the outlines go")
+    DaylightUI:Set("InfoPanel", "fade.alpha", 0.7)
+    stub.Advance(3)
+    settle()
+    T.near(Minimap:GetAlpha(), 0.7, 0.01, "faded a little")
+    T.truthy(areasShow(), "more than half there: they stay")
     -- The AFK screen and the NPC scene take the map away: the areas too.
     DaylightUI:Set("InfoPanel", "fade.mode", "never")
     stub.Advance(3)
@@ -2945,6 +3093,7 @@ end
 
 T.test("info panel: an XP gain flashes the gained piece and shows +N, adding up", function()
     login()
+    stub.loadedAddOns["XPOrbs"] = true   -- the flash, as next to the XP Orbs addon (orbs: test_xporbs)
     local XP, G = stub.infopanel.XP, stub.infopanel.XPGain
     xpWidth(XP)
     T.eq(G.flash, nil, "login: no effect")
@@ -2970,6 +3119,7 @@ end)
 
 T.test("info panel: a level up sweeps once, with no gain flash, then the bar empties", function()
     login()
+    stub.loadedAddOns["XPOrbs"] = true   -- the flash, as next to the XP Orbs addon (orbs: test_xporbs)
     local XP, G = stub.infopanel.XP, stub.infopanel.XPGain
     xpWidth(XP)
     local level = 10
@@ -3222,7 +3372,7 @@ T.test("info panel: the hover breakdown lays itself out only when its shape chan
     local rows = {}
     for _, c in ipairs(stub.Children(B.Frame())) do if c.amount and c:IsShown() then rows[#rows + 1] = c end end
     T.eq(rows[1].amount.__text, "900  78%", "the numbers still follow")
-    stub.meter.spells[3] = { spellID = 2, totalAmount = 50 }
+    stub.meter.spells[3] = { spellID = 3, totalAmount = 50 }
     B.Refresh()
     T.eq(fits, 5, "a third spell: laid out again")
     R.Layout = fit
@@ -3847,6 +3997,7 @@ end)
 
 T.test("info panel: the XP gain number wears the bar's color, lifted", function()
     login()
+    stub.loadedAddOns["XPOrbs"] = true   -- the flash, as next to the XP Orbs addon (orbs: test_xporbs)
     local XP, G = stub.infopanel.XP, stub.infopanel.XPGain
     xpWidth(XP)
     setXP(300); setXP(420)

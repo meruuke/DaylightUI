@@ -837,6 +837,43 @@ local function barsWorld()
     return DUI, AB, set, w, ess, icons, bars
 end
 
+-- As a bar, Overpower's 5 s window drains the bar, with the seconds at its end.
+T.test("cdm window: a lit Overpower bar drains over its 5 s and goes back to full", function()
+    local DUI, AB, set, w = barsWorld()
+    _G.C_CooldownViewer.GetCooldownViewerCooldownInfo = function(id)
+        return { spellID = id == 11 and 7384 or 100 + id }
+    end
+    local says = false
+    C_Spell.IsSpellUsable = function(sid) return sid == 7384 and says, false end
+    w.cds[7384] = { duration = 0, isActive = false, isOnGCD = false }
+    place(AB.CdmData, set, 11, 1)
+    pass(AB)
+    local f = AB.CdmBars.CooldownFrame(11)
+    T.truthy(f, "drawn as Daylight UI's cooldown bar")
+    local CW = AB.CdmWindow
+    local function frame(dt) stub.Advance(dt); stub.RunOnUpdate(CW.driver, dt) end
+    T.eq(f.Bar:GetValue(), 1, "ready: full")
+    says = true
+    stub.FireEvent("SPELL_UPDATE_USABLE"); stub.RunTimers()
+    T.eq(CW.Left(f), 5, "lit: 5 s")
+    local p = CW.Parts(f)
+    T.truthy(p and p.bar, "the bar's own parts, no line round it")
+    T.eq(p.text:GetText(), "5.0")
+    frame(2)
+    T.near(f.Bar:GetValue(), 0.6, 0.001, "drained by 2/5")
+    T.eq(p.text:GetText(), "3.0")
+    -- A cooldown event in between redraws the bar full; the next frame drains it again.
+    stub.FireEvent("SPELL_UPDATE_COOLDOWN"); stub.RunTimers()
+    frame(0.5)
+    T.near(f.Bar:GetValue(), 0.5, 0.001, "still draining after the bar's own update")
+    says = false
+    stub.FireEvent("SPELL_UPDATE_USABLE"); stub.RunTimers()
+    T.isnil(CW.Left(f), "not usable: done")
+    T.eq(f.Bar:GetValue(), 1, "back to full: ready")
+    T.eq(p.text:GetText(), "", "no seconds left over")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
 -- A warrior's Charge placed as an icon never showed. The game files it under
 -- Tracked Buffs (it tracks the stun) and hides its buff icon until a stun lands,
 -- while the editor offers it as a cooldown.
@@ -2414,6 +2451,37 @@ T.test("cdm card: the glow Style row plays each style on the spell in the editor
     T.falsy(Fx.GlowShown(f), "a preview rests after a moment")
 end)
 
+-- The glow color row: the accent was only reachable through a reset arrow, and a
+-- gradient not at all. A Color pick shows the swatch or the two-color picker.
+T.test("cdm card: each glow has an Accent, Solid or Gradient color pick", function()
+    local DUI, AB, Ed, D = edWorld()
+    local set, Card = D.Current(), AB.CdmCard
+    D.AddChain(set, { 11 }, "icon", 0, 0)
+    Ed.Changed()
+    Ed.Select(11)
+    local function row(key)
+        for _, r in ipairs(Card.ROWS.show) do if r.item and r.item.key == key then return r end end
+    end
+    local function shown(r) return r.show(set, 11, set.pieces[11]) == true end
+    D.SetSpellValue(set, 11, "readyGlow", true)
+    D.SetSpellValue(set, 11, "readyGlowColor", { 0, 1, 0 })
+    local mode, solid, grad = row("cdm.card.readyGlowMode"), row("cdm.card.readyGlowColor"), row("cdm.card.readyGlowGradient")
+    T.truthy(mode and solid and grad, "three rows")
+    T.eq(mode.item.get(), "solid", "an old color reads as Solid")
+    T.truthy(shown(solid) and not shown(grad))
+    mode.item.set("gradient")
+    T.truthy(shown(grad) and not shown(solid), "Gradient shows the pair")
+    local pair = grad.item.get()
+    T.truthy(type(pair) == "table" and pair.lo and pair.hi, "a pair to start from")
+    mode.item.set("accent")
+    T.falsy(shown(grad) or shown(solid), "Accent: no color rows")
+    T.eq(set.pieces[11].readyGlowColor, nil, "the old color goes")
+    T.eq(mode.item.get(), "accent")
+    for _, key in ipairs({ "usableGlowMode", "upGlowMode", "clipGlowMode", "missingGlowMode" }) do
+        T.truthy(row("cdm.card." .. key), key)
+    end
+end)
+
 -- A player's paladin: checking Reverse on the swipe showed in game but not on the
 -- spell in the editor. Every Look row the card offers has to show on the preview.
 local function lookRow(Card, key)
@@ -2473,10 +2541,38 @@ T.test("cdm card: the editor's preview follows every Look row, icon and bar", fu
     T.truthy(c and math.abs(c[1] - 0.2) < 0.001 and math.abs(c[2] - 0.6) < 0.001, "the spell's own fill color")
     lookRow(Card, "cdm.card.backMode").set("solid")
     lookRow(Card, "cdm.card.backColor").set({ 0.5, 0.1, 0.7, 0.8 })
-    local back = DUI.Style.BarBack(b.bar)
+    local back = AB.Cooldowns.Parts(b.sample).back
     local r, g, bl = back:GetVertexColor()
     T.near(r, 0.5, 0.001, "the spell's own background"); T.near(bl, 0.7, 0.001)
     CreateFrame = make
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- The bars in the editor (/cdm) were a look-alike of their own: one border round the
+-- whole piece, an icon with no frame, the general bar texture, no gap. A bar piece
+-- there has to be built by the real bar's own code.
+T.test("cdm editor: a bar piece is drawn by the real bar's pieces, not a look-alike", function()
+    local DUI, AB, Ed, D = edWorld()
+    local set, Style = D.Current(), DUI.Style
+    D.AddChain(set, { 12 }, "bar", 0, -200)
+    Ed.Changed()
+    local f = Ed.PreviewOf(12)
+    local s = f.sample
+    T.truthy(s and s:IsShown(), "a real bar stands in the piece")
+    local p = AB.Cooldowns.Parts(s)
+    T.truthy(p and p.slot and p.barShell, "the bar wears the real bar's border frame")
+    T.truthy(Style.GetShell(s.Icon), "the icon has its own border, as on screen")
+    T.falsy(Style.GetShell(f):IsShown(), "no border round the whole piece")
+    T.truthy(select(4, s.Bar:GetPoint(1)) > 0, "the bar starts after the icon")
+    T.eq(s.Bar.Name:GetText(), "Spell 112", "the spell's name")
+    -- The group's own gradient reaches the bar on screen too, not only the editor's.
+    local stops = { count = 2, c1 = { 1, 0, 0 }, c2 = { 0, 0, 1 } }
+    T.truthy(D.SetLook(set, 12, "barStops", stops, true))
+    T.deq(D.PieceBlock(set, 12).barStops, stops, "the block carries the group's gradient")
+    -- An icon piece keeps its square look.
+    D.AddChain(set, { 11 }, "icon", 0, 0)
+    Ed.Changed()
+    T.truthy(Style.GetShell(Ed.PreviewOf(11)):IsShown(), "an icon piece keeps its border")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
@@ -2680,17 +2776,18 @@ T.test("cdm editor: a bar preview follows its Show name and Name position", func
     local f
     for _, c in ipairs(stub.Children(Ed.Overlay())) do if c.id == 21 then f = c end end
     T.truthy(f, "the preview piece")
-    T.eq(select(1, f.name:GetPoint(1)), "LEFT", "left by default")
-    T.eq(f.name:GetAlpha(), 1)
+    local name = f.sample.Bar.Name
+    T.eq(select(1, name:GetPoint(1)), "LEFT", "left by default")
+    T.eq(name:GetAlpha(), 1)
     T.truthy(D.SetSpellValue(set, 21, "nameAlign", "center"))
     Ed.Changed(); stub.RunTimers()
-    T.eq(select(1, f.name:GetPoint(1)), "CENTER", "centred")
-    T.eq(f.name:GetJustifyH(), "CENTER")
+    T.eq(select(1, name:GetPoint(1)), "CENTER", "centred")
+    T.eq(name:GetJustifyH(), "CENTER")
     T.truthy(D.SetSpellValue(set, 21, "nameAlign", "left"))
     T.truthy(D.SetSpellValue(set, 21, "showName", false))
     Ed.Changed(); stub.RunTimers()
-    T.eq(select(1, f.name:GetPoint(1)), "LEFT", "back on the left")
-    T.eq(f.name:GetAlpha(), 0, "hidden")
+    T.eq(select(1, name:GetPoint(1)), "LEFT", "back on the left")
+    T.eq(name:GetAlpha(), 0, "hidden")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
@@ -3288,7 +3385,7 @@ T.test("cdm card: Usable rows only for a cooldown, and no proc glow row (Forever
     T.isnil(row("cdm.card.glow"), "no proc glow row")
     T.isnil(row("cdm.card.glowColor"), "no proc glow color row")
     set.pieces[12].usableGlow = true
-    for _, key in ipairs({ "cdm.card.usableGlow", "cdm.card.usableGlowColor", "cdm.card.usableSound" }) do
+    for _, key in ipairs({ "cdm.card.usableGlow", "cdm.card.usableGlowMode", "cdm.card.usableSound" }) do
         local r = row(key)
         Ed.Select(12)
         T.falsy(r.show(set, 12, set.pieces[12]), key .. ": Buff only has nothing to be usable off")
@@ -6027,12 +6124,12 @@ T.test("cdm bars: a custom gradient fill, the spell's own or its group's; only a
 
     local bar = S.Bar(UIParent)
     local fill = bar:GetStatusBarTexture()
-    CD.ColourBase({}, bar, {}, "class", set.pieces[11])
+    CD.ColorBase({}, bar, {}, "class", set.pieces[11])
     T.eq(#S.FillStops(fill), 3, "the spell's own colors")
-    CD.ColourBase({}, bar, {}, "customGradient", { barMode = "block" },
+    CD.ColorBase({}, bar, {}, "customGradient", { barMode = "block" },
         { count = 4, c1 = { 1, 0, 0 }, c2 = { 0, 1, 0 }, c3 = { 0, 0, 1 }, c4 = { 1, 1, 0 } })
     T.eq(#S.FillStops(fill), 4, "the group's")
-    CD.ColourBase({}, bar, {}, "customGradient", { barMode = "solid", barColor = { 1, 0, 0 } })
+    CD.ColorBase({}, bar, {}, "customGradient", { barMode = "solid", barColor = { 1, 0, 0 } })
     T.isnil(S.FillStops(fill), "a spell's own solid color wins")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

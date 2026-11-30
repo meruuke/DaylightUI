@@ -42,7 +42,8 @@ local function paintSection(b)
     local alpha = (b.on or b.hover) and Nav.ICON_ALPHA.on or (b.empty and Nav.ICON_ALPHA.empty or Nav.ICON_ALPHA.off)
     b.icon:SetAlpha(alpha)
     W.TextColor(b.text, (b.on or b.hover) and C.text or (b.empty and C.faint or C.dim))
-    b.wash:SetShown(b.on)
+    -- The picked section's wash stretches over from the one picked before.
+    DUI.Win.Parts.PickWash(b, b.wash, b.on == true, b.section.id)
 end
 
 local function sectionButton(nav, section)
@@ -120,7 +121,14 @@ function Nav.Pulse(owner, tex)
     local function leg(from, to)
         p.resting = false
         M.Tween(tex, from, to, 2 * M.SLOW, set, function()
-            if p.playing and owner:IsVisible() then leg(to, from) else p.resting = p.playing end
+            -- With motion off a tween ends at once, inside this call, so the
+            -- next leg would start the next one forever: rest at full instead.
+            if p.playing and M.On() and owner:IsVisible() then
+                leg(to, from)
+            else
+                p.resting = p.playing
+                if not M.On() then set(1) end
+            end
         end)
     end
     function p:Play()

@@ -21,6 +21,7 @@ Layout.PARTY_W = 24          -- room on the title's right for the party mark (Lo
 Layout.VOICE_W = 18          -- room on the title's right for Spoken's Play button (Voice.lua)
 Layout.LINE_GAP = 1
 Layout.QUEST_GAP = { normal = 7, compact = 4 }
+Layout.HEADER_TOP = 2        -- above the header text: the list's top edge clips, and capitals with an outline reach past the line's height
 Layout.HEADER_PAD = 3        -- below the header text, above its line
 Layout.HEADER_LINE = 2
 Layout.HEADER_GAP = 6        -- below the line
@@ -98,6 +99,10 @@ local function questBlock(q, o, measure, gap)
     local y = titleLine(lines, q.title, o, measure, q.level, q.tag, q.party, q.voice)
     local folded = o.folds and o.folds["q" .. q.id]
     if o.foldReady and q.state == "ready" and not q.timer then folded = true end
+    -- The game's waypoint line comes first, above the objectives or the hand-in.
+    if q.waypoint and not folded and q.state ~= "failed" then
+        y = textLine(lines, "waypoint", "waypoint", q.waypoint, o, measure, y)
+    end
     if folded then
         -- Folded from its menu: just the title, plus a timer if one is still running.
         if q.timer then y = textLine(lines, "timer", "timer", "", o, measure, y) end
@@ -112,14 +117,23 @@ local function questBlock(q, o, measure, gap)
         -- Ready quests keep their timer: a timed quest fails if it isn't turned in.
         if q.timer then y = textLine(lines, "timer", "timer", "", o, measure, y) end
     end
-    return { key = "quest:" .. q.id, kind = "quest", quest = q, lines = lines, h = y + gap, item = q.item ~= nil }
+    return { key = "quest:" .. q.id, kind = "quest", quest = q, lines = lines, h = y + gap, gap = gap, item = q.item ~= nil }
+end
+
+-- A pop-up from the client's list (Data.Popups): its title and what a click does.
+local function popupBlock(p, o, measure, gap)
+    local lines = {}
+    local y = titleLine(lines, p.title, o, measure)
+    local D = ns.Data
+    y = textLine(lines, "popup", "popup", p.popup == "COMPLETE" and D.POPUP_COMPLETE or D.POPUP_OFFER, o, measure, y)
+    return { key = "popup:" .. p.id, kind = "quest", quest = p, lines = lines, h = y + gap }
 end
 
 local function achBlock(a, o, measure, gap)
     local lines = {}
     local y = titleLine(lines, a.title, o, measure)
     y = objLines(lines, a.objs, o, measure, y)
-    return { key = "ach:" .. a.id, kind = "ach", ach = a, lines = lines, h = y + gap }
+    return { key = "ach:" .. a.id, kind = "ach", ach = a, lines = lines, h = y + gap, gap = gap }
 end
 
 -- Most recent progress first. Quests with an entry in recent (questID -> number,
@@ -291,7 +305,7 @@ function Layout.Build(snap, o, measure)
         local textH = lineH(o.sizes.header, DaylightUI.Style.Upper(label), o.width - 30, measure)
         push({ key = "section:" .. id, kind = "header", id = id, label = label, count = count,
                folded = folds[id] == true, textH = textH, filter = filter,
-               h = textH + Layout.HEADER_PAD + Layout.HEADER_LINE + Layout.HEADER_GAP + (filter and Layout.FilterH(o) or 0) })
+               h = Layout.HEADER_TOP + textH + Layout.HEADER_PAD + Layout.HEADER_LINE + Layout.HEADER_GAP + (filter and Layout.FilterH(o) or 0) })
     end
     local total = 0
     for _, g in ipairs(snap.groups) do total = total + #g.quests end
@@ -319,11 +333,16 @@ function Layout.Build(snap, o, measure)
         end
     end
     local function questsOf(g) return rest[g] or g.quests end
-    if total > 0 or o.emptyHeader then
+    local popups = snap.popups or {}
+    if total > 0 or o.emptyHeader or #popups > 0 then
         -- With the option on, the filter (All / This zone) sits right under this header's line,
         -- on the right, while the quests show: it never sits over a title.
         header("quests", L["Quests"], snap.logCount .. "/" .. snap.logMax,
                o.filterRow and not folds.quests and (o.filter == "zone" and "zone" or "all") or nil)
+        -- Pop-ups first, above every zone, as in the game's tracker.
+        if not folds.quests then
+            for _, p in ipairs(popups) do push(popupBlock(p, o, measure, gap)) end
+        end
         local flat = o.sort == "levelAll" and not o.zoneNames
         if not folds.quests and not flat then Layout.SortZones(snap.groups, o, snap.here) end
         if not folds.quests and flat then

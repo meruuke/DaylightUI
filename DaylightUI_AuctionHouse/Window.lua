@@ -40,7 +40,7 @@ Main.TABS = {
     { id = "auctions", text = L["My auctions"] },
 }
 Main.MONEY_X = -6           -- lines up with the X's icon, not its wider click box
-Main.MONEY_Y = 1            -- up from the X's bottom onto the sub line's row
+Main.MONEY_Y = -Win.UNDER_TABS_GAP   -- under the X, clear of the picked tab's underline
 Main.AGE_TICK = 60          -- seconds between repaints of the sub line's age while open
 Main.SEP = "  \194\183  "   -- "  ·  " between the sub line's parts
 Main.LINK_BUSY = 0.35       -- the Full scan link while a scan runs
@@ -506,6 +506,8 @@ function Main.Build(mod)
     if Main.frame then return Main.frame end
     local f = Win.New({ name = Main.NAME, escape = false, back = "AuctionHouse", w = Main.W, h = Main.H, portrait = true })
     Main.frame = f
+    -- The game's own frame, held aside, still plays its open and close sounds.
+    f.duiGameSounds = { open = false, close = false }
     f.onClose = Main.Close
     Main.spot = Win.Spot(f, function() return ns.module and ns.module.db end, place)
     Win.SetIcon(f, Main.ICON)
@@ -581,6 +583,75 @@ function Main.SellFromBag(bag, slot, click)
 end
 DUI.AuctionHouseSell = Main.SellFromBag
 
+-- A bag item let go over this window, dragged there or clicked with it on the
+-- cursor, goes on Sell, as the game's sell frame takes it. Read on the mouse
+-- button's release: the window's rows and buttons would each need a drop script
+-- of their own. Only a release whose top frame is part of this window counts,
+-- so a bag lying over it still picks items up as usual.
+local function ofWindow(region)
+    local f = Main.frame
+    for _ = 1, 30 do
+        if not region then return false end
+        if region == f then return true end
+        region = type(region.GetParent) == "function" and region:GetParent() or nil
+    end
+    return false
+end
+
+function Main.TakeDrop()
+    if not (Main.IsOpen() and Main.Covers()) then return false end
+    if type(GetCursorInfo) ~= "function" or GetCursorInfo() ~= "item" then return false end
+    local foci = type(GetMouseFoci) == "function" and GetMouseFoci() or nil
+    if not (type(foci) == "table" and ofWindow(foci[1])) then return false end
+    local loc = C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem()
+    if not (type(loc) == "table" and loc.IsBagAndSlot and loc:IsBagAndSlot()) then return false end
+    local bag, slot = loc:GetBagAndSlot()
+    if not Main.SellFromBag(bag, slot) then return false end
+    ClearCursor()
+    return true
+end
+ns.RegisterEvent("GLOBAL_MOUSE_UP", function() Main.TakeDrop() end)
+
+-- With the game's own bags (the Bags module off), a right-click on a bag item
+-- here goes to the game's Auction House frame, held aside out of sight: it puts
+-- the item in its own sell slot and locks it (SetPostItem). Daylight UI sees
+-- that lock, puts the item on its own Sell page and lets go of the lock, as the
+-- game does when its slot lets an item go. The game's frame is only read here.
+local takenLoc
+local function gameSellItem()
+    local f = rawget(_G, "AuctionHouseFrame")
+    if type(f) ~= "table" then return nil end
+    for _, name in ipairs({ "ItemSellFrame", "CommoditiesSellFrame" }) do
+        local s = f[name]
+        if type(s) == "table" and type(s.GetItem) == "function" then
+            local loc = s:GetItem()
+            if type(loc) == "table" then return loc end
+        end
+    end
+end
+
+function Main.TakeGameSell(bag, slot)
+    if not (Main.IsOpen() and Main.Covers()) or type(slot) ~= "number" then return false end
+    local loc = gameSellItem()
+    if not loc or loc == takenLoc or not (loc.IsBagAndSlot and loc:IsBagAndSlot()) then return false end
+    local b, s = loc:GetBagAndSlot()
+    if b ~= bag or s ~= slot then return false end
+    takenLoc = loc
+    if not Main.SellFromBag(bag, slot) then return false end
+    if C_Item and C_Item.UnlockItem then C_Item.UnlockItem(loc) end
+    return true
+end
+ns.RegisterEvent("ITEM_LOCK_CHANGED", function(_, bag, slot) Main.TakeGameSell(bag, slot) end)
+
 -- The key binding (Bindings.xml): Post or Cancel the next one.
 _G.BINDING_NAME_DAYLIGHTUI_AH_ACT = L["Auction House: post or cancel the next one"]
 DUI.AuctionHouseKey = Main.Key
+
+-- Other windows search the Auction House while this window is up (the profession
+-- window's material menu, as the game's reagent menu does on a controller).
+DUI.AuctionHouseShown = function() return Main.IsOpen() and Main.Docked() end
+DUI.AuctionHouseSearch = function(text)
+    if not (DUI.AuctionHouseShown() and type(text) == "string" and text ~= "") then return end
+    if Main.frame.tab ~= "buy" then Main.ShowTab("buy") end
+    ns.BuyPage.Submit(text, true)
+end

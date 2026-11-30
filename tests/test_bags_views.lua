@@ -1985,6 +1985,28 @@ T.test("bags: spots held at a vendor close up when the vendor closes", function(
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
+-- Seen in game: the whole grid stuck at a low alpha after a vendor, the Auction
+-- House or a quest giver, until a reload. Whatever cut its fade short, the next
+-- opening or layout puts it back whole.
+T.test("bags: a grid left dim by a fade cut short is whole again at the next opening or layout", function()
+    local ns = login()
+    local f = open(ns)
+    local Motion = DaylightUI.Motion
+    local function cut()
+        f.crossing, f.gridBack = nil, nil
+        if f.gridFade then Motion.Tween(f.gridFade, 0.3, 0.3, 0) end
+        f.items:SetAlpha(0.3)
+    end
+    cut()
+    CloseAllBags(); f:Hide(); stub.RunTimers()
+    OpenAllBags(); stub.RunTimers()
+    T.eq(f.items:GetAlpha(), 1, "reopening shows the grid whole")
+    cut()
+    ns.Relayout()
+    T.eq(f.items:GetAlpha(), 1, "a layout too")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
 T.test("bags: more than EASE_MAX moves cross-fade instead", function()
     local ns = login()
     local L, Motion = ns.Layout, DaylightUI.Motion
@@ -2615,7 +2637,7 @@ T.test("bags: list rows read name, kind, level, count and sell value", function(
     end
     ns.Relayout()
     ns.FillAll()
-    local row = B.buttons[0][8].dluiRow
+    local row = B.buttons[1][1].dluiRow
     T.eq(row.name:GetText(), "Bread")
     T.eq(row.kind:GetText(), "Consumable")
     T.eq(row.count:GetText(), "12", "both stacks of bread, combined")
@@ -2678,7 +2700,7 @@ end)
 T.test("bags: a folded group in the list is its heading alone; leaving the list squares the slots again", function()
     local ns, f = listLogin()
     local B = ns.Bags
-    local bread = B.buttons[0][8]
+    local bread = B.buttons[1][1]
     T.truthy(bread.dluiRow:IsShown())
     ns.Categories.ToggleCollapsed("consumable")
     stub.RunTimers()
@@ -2713,7 +2735,7 @@ T.test("bags: list columns fit their headings and their widest words", function(
         end
     end
     T.truthy(head.cells.kind:GetWidth() >= #"Miscellaneous" * 7, "the kind column fits its widest word")
-    local row = ns.Bags.buttons[0][8].dluiRow
+    local row = ns.Bags.buttons[1][1].dluiRow
     T.truthy(row.name:GetWidth() >= ns.Layout.LIST_NAME_MIN, "a name keeps its room")
     C_Item.GetItemInfoInstant = instant
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
@@ -2799,31 +2821,6 @@ T.test("bags: a plugin's group takes what its match says, after your own groups"
     stub.RunTimers()
     T.isnil(Cat.Get("Angler:food"))
     T.truthy(groupOf(ns, B.buttons[1][2]) ~= "Angler:food", "back where it was")
-end)
-
-T.test("bags: compare off keeps the worn item away from a bag item's tooltip", function()
-    local ns = login()
-    open(ns)
-    local btn = ns.Bags.buttons[0][1]
-    local hidden, suppressed = 0, nil
-    local saved = _G.GameTooltip
-    local tip = { shoppingTooltips = {}, GetOwner = function() return btn end }
-    _G.GameTooltip = tip
-    _G.GameTooltip_SuppressAutomaticCompareItem = function(t) suppressed = t end
-    _G.GameTooltip_HideShoppingTooltips = function() hidden = hidden + 1 end
-    ns.Items.NoCompare(btn)
-    T.isnil(suppressed, "on: the game's compare setting decides")
-    DaylightUI:Set("Bags", "compareItems", false)
-    stub.RunTimers()
-    ns.Items.NoCompare(btn)
-    T.eq(suppressed, tip, "off: the refresh won't bring it back")
-    T.eq(hidden, 1, "off: the one just shown goes")
-    _G.IsModifiedClick = function(k) return k == "COMPAREITEMS" end
-    ns.Items.NoCompare(btn)
-    T.eq(hidden, 1, "Shift held: it stays")
-    _G.IsModifiedClick = nil
-    _G.GameTooltip_SuppressAutomaticCompareItem, _G.GameTooltip_HideShoppingTooltips = nil, nil
-    _G.GameTooltip = saved
 end)
 
 -- Folds, loot, use, chips, sorts, fights and reopening in a random mix, cut off

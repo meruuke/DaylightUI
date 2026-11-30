@@ -1445,8 +1445,27 @@ T.test("no portrait and no name tab: icons beside the frame, combat and elite on
     stub.FireEvent("PLAYER_TARGET_CHANGED")
     ns.UF.UpdateAll(t, true)
     local ts = DaylightUI.Style.GetShell(t)
-    T.falsy(t.crest:IsShown(), "no tab for the badge")
-    T.rgb(ts.opts.borderColor, ns.UF.CREST_COLORS.gold, "the elite's gold on the border instead")
+    T.truthy(t.crest:IsShown(), "no tab, but the badge still shows")
+    local cp, crel, crp = t.crest:GetPoint(1)
+    T.eq(cp, "CENTER"); T.eq(crel, t, "on the frame itself")
+    T.eq(crp, "TOPRIGHT", "on its outer top corner, the level badge's end")
+    T.eq(t.crest:GetParent(), t.overlay, "outside the tab's clip, so none of it is cut off")
+    T.rgb(ts.opts.borderColor, ns.UF.CREST_COLORS.gold, "the elite's gold on the border at rest")
+    -- In a fight the border turns red for aggro: the badge is what still says elite.
+    stub.units.target.threat = 3
+    stub.FireEvent("UNIT_THREAT_SITUATION_UPDATE", "player")
+    ns.UF.UpdateThreat(t)
+    T.rgb(ts.opts.borderColor, ns.UF.THREAT_COLORS.aggro, "aggro takes the border")
+    T.truthy(t.crest:IsShown(), "and the badge stays up through it")
+    stub.units.target.threat = 0
+    ns.UF.UpdateThreat(t)
+    -- With no level badge below, the crown still clears the elite badge above.
+    DUI:Set("UnitFrames", "target.showLevel", false)
+    stub.RunTimers()
+    local _, _, _, cx = t.status.icons.leader:GetPoint(1)
+    T.truthy(cx >= ns.UF.CREST_SIZE / 2, "the crown starts past the badge: " .. tostring(cx))
+    DUI:Set("UnitFrames", "target.showLevel", true)
+    stub.RunTimers()
     DUI:Set("UnitFrames", "target.nameOnBar", false)
     stub.RunTimers()
     ns.UF.UpdateAll(t, true)
@@ -2367,4 +2386,24 @@ T.test("a portrait never hides the end of the health or power bar", function()
     stub.RunTimers()
     T.near(sideGap(f, f.health, "LEFT"), -select(5, f.health:GetPoint(1)), 0.01, "a portrait on its own")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("socket: the ring's join and its cut in the bar wear General's border color", function()
+    local DUI, ns = login(function()
+        stub.units.player = { name = "Stabby", isPlayer = true, class = "ROGUE", health = 5, maxHealth = 10 }
+    end)
+    local UF, Style = ns.UF, DUI.Style
+    local red, blue = { 0.9, 0.1, 0.1 }, { 0.1, 0.2, 0.9 }
+    DUI:Set("general", "borderColor", "custom")
+    DUI:Set("general", "borderCustom", red)
+    DUI:Set("general", "shadowColor", "custom")
+    DUI:Set("general", "shadowCustom", blue)
+    stub.RunTimers()
+    local f = ns.frames.player
+    UF.UpdateAll(f, true)
+    local j = Style.GetShell(f).join
+    T.truthy(f.socketOn)
+    T.rgb({ j.outline:GetVertexColor() }, red, "the join's outline")
+    T.rgb({ j.shadow:GetVertexColor() }, blue, "the join's shadow")
+    T.rgb({ f.socket.gap:GetVertexColor() }, red, "the ring's cut inside the bar")
 end)

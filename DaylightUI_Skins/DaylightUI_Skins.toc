@@ -9,7 +9,7 @@
 ## Notes-deDE: Die eigenen Fenster des Spiels im DaylightUI-Stil.
 ## Author: Daylight
 ## Category: DaylightUI
-## Version: 2.4.1
+## Version: 2.5.2
 ## IconTexture: Interface\AddOns\DaylightUI\Media\logo-64.png
 ## Dependencies: DaylightUI
 
@@ -45,6 +45,7 @@ Packs\Addons\DBM.lua
 Packs\Addons\BigWigs.lua
 Packs\Addons\Attune.lua
 Packs\Addons\OPie.lua
+Packs\Addons\Hekili.lua
 Packs\Addons\PrettyTooltip.lua
 Packs\Addons\Bagnon.lua
 Packs\Addons\Baganator.lua

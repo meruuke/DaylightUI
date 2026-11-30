@@ -1,16 +1,10 @@
 -- The unit frames' options pages as data. The core window draws them in its
 -- "Unit Frames" section.
 
--- First and last names: a switch per element, stored in general.lastNames.
--- Nameplates and tooltips have the same switch on their own pages.
+-- How names are written: a style per element, stored in general.lastNames.
+-- Nameplates and tooltips have the same row on their own pages.
 local function lastNames(element)
-    local path = "lastNames." .. element
-    return { type = "toggle", key = path, label = "First and last names",
-        desc = "Players' last names after their first, on this frame only. "
-            .. "Where the game hides names (in combat, in places) only the first name shows.",
-        get = function() return DaylightUI:Get("general", path) == true end,
-        set = function(v) DaylightUI:Set("general", path, v) end,
-        default = function() return DaylightUI.DB.GENERAL_DEFAULTS.lastNames[element] == true end }
+    return DaylightUI.NameStyleOption(element, "on this frame")
 end
 
 local _, ns = ...
@@ -26,6 +20,22 @@ local function off(key) return function(get) return get(key) ~= true end end
 -- the portrait sits on the frame (UF.FrameEnds): the ring covers it.
 -- prefix is the settings table ("player", "raid", "partyPet"), name labels
 -- the rows ("Frame", "Pet bar"), note ends both descriptions.
+-- A frame's own angle: a switch and its slider, read by UF.AngleOf. o.own and
+-- o.lean are the keys, o.name labels both ("Swing timer"), o.what names the
+-- bar in the text ("the swing timer's"), o.note ends both descriptions, and
+-- o.disabled / o.hidden gray out or hide both. Use as angleRows(o)[1], [2].
+local function angleRows(o)
+    local dis = o.disabled or function() return false end
+    local note = o.note and (" " .. o.note) or ""
+    return {
+        { type = "toggle", key = o.own, invert = true, label = o.name .. " follows Slant angle", since = o.since,
+          desc = "On, " .. o.what .. " angled ends lean at the Slant angle on Unit Frames > Look. Off, they get their own angle, set below." .. note,
+          disabled = dis, hidden = o.hidden },
+        { type = "slider", key = o.lean, label = o.name .. " angle", since = o.since, min = 0.01, max = 1, step = 0.01, unit = "%",
+          desc = "How far " .. o.what .. " angled ends lean: how far the cut reaches in, as a share of the bar's height. Near 0 is almost square, 100 is 45 degrees. Needs Follows Slant angle off." .. note,
+          disabled = function(get) return dis(get) or get(o.own) ~= true end, hidden = o.hidden },
+    }
+end
 local INNER_END = { target = "left", targettarget = "left", arena = "left" }
 local function frameEndRows(prefix, id, name, disabled, portrait, note)
     local k = function(s) return prefix .. "." .. s end
@@ -41,26 +51,17 @@ local function frameEndRows(prefix, id, name, disabled, portrait, note)
             return get(k("portrait")) ~= "none" and get(k("portraitAt")) ~= "free"
         end
     end
-    return DaylightUI.Options.EndRows({ name = name, left = ends.left, right = ends.right,
+    local rows = DaylightUI.Options.EndRows({ name = name, left = ends.left, right = ends.right,
         disabled = disabled, note = note })
+    -- Its angle, its own or the shared one, grayed out while both ends are straight.
+    local angle = angleRows({ own = k("ownAngle"), lean = k("lean"), name = name, what = "the " .. name:lower() .. "'s",
+        since = "2.4.4", note = note, disabled = function(get)
+            return (disabled and disabled(get)) or (get(k("slant")) == false and get(k("slantOuter")) ~= true)
+        end })
+    rows[#rows + 1], rows[#rows + 2] = angle[1], angle[2]
+    return rows
 end
 
--- A frame's own angle: a switch and its slider, read by UF.AngleOf. o.own and
--- o.lean are the keys, o.name labels both ("Swing timer"), o.what names the
--- bar in the text ("the swing timer's"), o.note ends both descriptions, and
--- o.disabled / o.hidden gray out or hide both. Use as angleRows(o)[1], [2].
-local function angleRows(o)
-    local dis = o.disabled or function() return false end
-    local note = o.note and (" " .. o.note) or ""
-    return {
-        { type = "toggle", key = o.own, label = o.name .. " own angle", since = o.since,
-          desc = "Gives " .. o.what .. " angled ends their own angle, set below. When off, they follow the Slant angle on Unit Frames > Look." .. note,
-          disabled = dis, hidden = o.hidden },
-        { type = "slider", key = o.lean, label = o.name .. " angle", since = o.since, min = 0.01, max = 1, step = 0.01, unit = "%",
-          desc = "How far " .. o.what .. " angled ends lean: how far the cut reaches in, as a share of the bar's height. Near 0 is almost square, 100 is 45 degrees. Needs its own angle on." .. note,
-          disabled = function(get) return dis(get) or get(o.own) ~= true end, hidden = o.hidden },
-    }
-end
 local function offAny(...)
     local keys = { ... }
     return function(get)
@@ -1215,6 +1216,10 @@ local function unitAuraCards(prefix, own, desc)
         table.insert(buffs, 3, { type = "dropdown", key = k("buffFilter"), label = "Buff filter", since = "1.8.0",
             values = { all = "All buffs", mine = "Only mine" }, order = { "all", "mine" }, disabled = bOff,
             desc = "Every buff on your pet, or only the ones you cast on it." })
+    elseif own then
+        table.insert(buffs, 3, { type = "dropdown", key = k("buffFilter"), label = "Buff filter", since = "2.4.4",
+            values = { all = "All buffs", mine = "Only mine" }, order = { "all", "mine" }, disabled = bOff,
+            desc = "Every buff on you, or only the ones you cast yourself." })
     elseif not own then
         table.insert(buffs, 3, { type = "dropdown", key = k("buffFilter"), label = "Buff filter", since = "1.8.0",
             values = { all = "All buffs", purge = "Only ones I can purge or steal", mine = "Only mine" },
@@ -1333,7 +1338,6 @@ local function swingBarCard()
         local function b(f) return "swing.bars." .. key .. "." .. f end
         local function gone(get)
             return get("swing.enabled") ~= true or get(show) ~= true
-                or (get("personal.enabled") == true and get("personal.swing") == true)
         end
         local function dis(get) return gone(get) or get(b("detach")) ~= true end
         -- Its own size and look rows appear once it's detached. While attached,
@@ -1538,6 +1542,7 @@ end
 local function shellCard(id, gate, bar)
     local k = function(s) return id .. ".shell." .. s end
     local dis = offAny(gate, k("own"))
+    local colors = { DaylightUI.Options.BorderColorRows(k(""), bar and "bar" or "frame", dis) }
     return { label = "Border and shadow",
         desc = bar and "This bar's own outline, corners and shadow, to match a power bar of its own or stand apart."
             or "This frame's own outline, corners and shadow, so it can stand apart from the rest of your UI.",
@@ -1549,8 +1554,14 @@ local function shellCard(id, gate, bar)
               desc = "0 leaves just the bars, with no outline round them.", disabled = dis },
             { type = "slider", key = k("cornerPx"), label = "Corner rounding", min = 0, max = 24, step = 1, unit = "px",
               desc = "How round this frame's corners are. 0 keeps them sharp.", disabled = dis },
+            { type = "slider", key = k("borderAlpha"), label = "Border opacity", min = 0, max = 1, step = 0.05, unit = "%",
+              since = DaylightUI.Options.BORDER_COLORS_SINCE, disabled = dis,
+              desc = bar and "How solid this bar's border is: at 0 it's fully see-through."
+                  or "How solid this frame's border is: at 0 it's fully see-through." },
+            colors[1], colors[2],
             { type = "slider", key = k("shadowPx"), label = "Shadow size", min = 0, max = 12, step = 1, unit = "px",
               desc = "How far this frame's shadow spreads. 0 leaves no shadow.", disabled = dis },
+            colors[3], colors[4],
         } }
 end
 
@@ -1635,6 +1646,8 @@ local function petCard()
         barRows(p("media.health"), "the pets' health bars", "Pet health bar", petOff)[2],
         frameEndRows("partyPet", "partyPet", "Pet bar", petOff)[1],
         frameEndRows("partyPet", "partyPet", "Pet bar", petOff)[2],
+        frameEndRows("partyPet", "partyPet", "Pet bar", petOff)[3],
+        frameEndRows("partyPet", "partyPet", "Pet bar", petOff)[4],
         { type = "dropdown", key = p("color"), label = "Pet bar color", values = ns.PartyPets.COLORS, order = ns.PartyPets.COLOR_ORDER,
           desc = "Its owner's class tells at a glance whose pet it is.", disabled = petOff },
         { type = "toggle", key = p("showPower"), label = "Pet power bar",
@@ -1659,6 +1672,25 @@ local function petCard()
         { type = "slider", key = "partyPetText.percent", label = "Pet health text size", min = 6, max = 24, step = 1,
           desc = "How big the pets' health text is.", disabled = offAny("party.enabled", p("enabled"), p("showPercent")) },
         fontRow(p("media.healthFont"), "Pet health text font", "The pets' health text", offAny("party.enabled", p("enabled"), p("showPercent"))),
+    } }
+end
+
+-- The raid's pets (RaidPets.lua): a block of tiles beside the raid, each raid
+-- size its own like the rest of its look.
+local function raidPetCard()
+    local k = function(s) return "raid.pets." .. s end
+    local petsOff = offAny("raid.enabled", k("show"))
+    return { label = "Pets", desc = "Hunter and warlock pets as tiles of their own beside the raid, built like the raid tiles and colored like their owner.", items = {
+        { type = "toggle", key = k("show"), label = "Show pets", disabled = off("raid.enabled"),
+          desc = "Each pet out in the raid gets a tile you can click to target or heal, click-casting included." },
+        { type = "dropdown", key = k("at"), label = "Pet position", values = ns.RaidPets.AT, order = ns.RaidPets.AT_ORDER,
+          desc = "Beside the raid, moving with it as it grows, or anywhere: Free gives the pets their own unlock handle.", disabled = petsOff },
+        { type = "slider", key = k("perLine"), label = "Pets per line", min = 1, max = 40, step = 1,
+          desc = "How many pet tiles fit in a line before a new line starts. They line up the way the raid's tiles grow.", disabled = petsOff },
+        { type = "slider", key = k("extraWidth"), label = "Pet extra width", min = -40, max = 80, step = 1, unit = "px",
+          desc = "Makes each pet tile wider than a raid tile, or narrower below 0.", disabled = petsOff },
+        { type = "slider", key = k("extraHeight"), label = "Pet extra height", min = -20, max = 40, step = 1, unit = "px",
+          desc = "Makes each pet tile taller than a raid tile, or shorter below 0.", disabled = petsOff },
     } }
 end
 
@@ -1790,12 +1822,13 @@ end
 -- Frame card (bar textures and colors, power, heals and absorbs) becomes its
 -- "Health and power" card.
 local BASIC_FIELDS = { enabled = true, style = true, width = true, height = true, spacing = true,
-    tabHeight = true, slant = true, slantOuter = true, fillVertical = true,
+    tabHeight = true, slant = true, slantOuter = true, ownAngle = true, lean = true, fillVertical = true,
     showInParty = true, direction = true, growLeft = true, growUp = true, growCenter = true, sortBy = true, groups = true, groupSpacing = true, perLine = true, hideSelf = true,
     strata = true }
 -- The portrait's own rows get a card (and tab) of their own.
 local PORTRAIT_FIELDS = { portrait = true, portraitShape = true, portraitLook = true, portraitAt = true, portraitIconsStay = true, portraitRing = true,
-    portraitRingWidth = true, portraitRingLine = true, portraitDragon = true, portraitDragonColor = true, portraitScale = true }
+    portraitRingWidth = true, portraitRingLine = true, portraitDragon = true, portraitDragonColor = true, portraitScale = true,
+    portraitBox = true, portraitX = true, portraitY = true }
 local function splitFrame(prefix, items, power)
     local basic, bars, portrait = {}, {}, {}
     for _, it in ipairs(items) do
@@ -1974,6 +2007,11 @@ local function framePage(id, label, desc, opts)
             values = UF.PORTRAIT_SHAPES, order = UF.PORTRAIT_SHAPE_ORDER,
             desc = "A round ring, a square, or a square with its outer side angled like the frame's end. The aggro fill, arrival light and elite frame follow the shape.",
             disabled = function(get) return shown(get) or get(k("portrait")) == "none" or tooShort(get) end, hidden = onCard }
+        frame[#frame + 1] = { type = "dropdown", key = k("portraitBox"), label = "Square portrait shape",
+            values = UF.PORTRAIT_BOXES, order = UF.PORTRAIT_BOX_ORDER,
+            desc = "Square, or a box wider or narrower than it is tall. The picture stays centered and is cropped to fill it.",
+            disabled = function(get) return shown(get) or get(k("portrait")) == "none" or tooShort(get) end,
+            hidden = function(get) return onCard(get) or get(k("portraitShape")) ~= "square" end }
         frame[#frame + 1] = { type = "dropdown", key = k("portraitLook"), label = "Portrait look", since = "2.0",
             values = ns.Socket.LOOKS, order = ns.Socket.LOOK_ORDER,
             desc = "2.0 runs the frame's border on around the portrait, so the two read as one piece. Classic lays the ring over the frame's end, as before. A portrait on its own wears the same border as a ring.",
@@ -1996,12 +2034,13 @@ local function framePage(id, label, desc, opts)
             disabled = function(get) return shown(get) or get(k("portrait")) == "none" or tooShort(get) end, hidden = onCard }
         frame[#frame + 1] = { type = "dropdown", key = k("portraitRingWidth"), label = "Ring thickness", since = "1.8.1",
             values = UF.RING_WIDTH_NAMES, order = UF.RING_WIDTH_ORDER,
-            desc = "How thick the ring is. A thicker ring leaves a smaller picture inside. The red aggro ring and its lights follow it.",
+            desc = "How thick the ring is. A thicker ring leaves a smaller picture inside. Hairline is one pixel; None leaves only the picture, and aggro then reddens the frame's border instead. The red aggro ring follows it.",
             disabled = function(get) return shown(get) or get(k("portrait")) == "none" or tooShort(get) end, hidden = onCard }
         frame[#frame + 1] = { type = "toggle", key = k("portraitRingLine"), label = "Line round the middle", since = "1.8.1",
             desc = "The thin dark line round the middle of the ring. When off, the ring is one smooth band. A portrait set into its frame has a thin ring with no line.",
             disabled = function(get) return shown(get) or get(k("portrait")) == "none" or tooShort(get)
-                or get(k("portraitLook")) ~= "classic" end, hidden = onCard }
+                or get(k("portraitLook")) ~= "classic" or UF.FLAT_WIDTHS[get(k("portraitRingWidth"))] ~= nil
+                or (get(k("portraitShape")) == "square" and (get(k("portraitBox")) or "square") ~= "square") end, hidden = onCard }
         if opts.dragon then
             frame[#frame + 1] = { type = "toggle", key = k("portraitDragon"), label = "Dragon around the portrait",
                 desc = "The elite dragon wraps your own portrait too.",
@@ -2029,6 +2068,18 @@ local function framePage(id, label, desc, opts)
         frame[#frame + 1] = { type = "slider", key = k("portraitScale"), label = "Portrait size", min = 0.6, max = 1.5, step = 0.05, unit = "%",
             desc = "How big the portrait ring is next to the frame's height.",
             disabled = function(get) return shown(get) or tooShort(get) end, hidden = onCard }
+        -- Only the classic portrait on the frame moves: set into the frame it
+        -- is part of the border, and on its own it moves in unlock mode.
+        local function stuck(get)
+            return shown(get) or get(k("portrait")) == "none" or tooShort(get) or get(k("portraitLook")) ~= "classic"
+                or (opts.portraitFree and get(k("portraitAt")) == "free")
+        end
+        frame[#frame + 1] = { type = "slider", key = k("portraitX"), label = "Portrait left / right", min = -60, max = 60, step = 1, unit = "px",
+            desc = "Nudges the portrait sideways from its place at the frame's end, and the bars follow it. Classic look only; on its own the portrait moves anywhere in unlock mode.",
+            disabled = stuck, hidden = onCard }
+        frame[#frame + 1] = { type = "slider", key = k("portraitY"), label = "Portrait up / down", min = -60, max = 60, step = 1, unit = "px",
+            desc = "Nudges the portrait up or down from its place at the frame's end. Classic look only; on its own the portrait moves anywhere in unlock mode.",
+            disabled = stuck, hidden = onCard }
     end
     for _, row in ipairs(frameEndRows(id, id, "Frame", shown, opts.portrait, opts.endNote)) do
         frame[#frame + 1] = row
@@ -2275,17 +2326,7 @@ local function framePage(id, label, desc, opts)
     end
     if opts.combat then
         extras[#extras + 1] = { type = "toggle", key = k("druidMana"), label = "Druid mana in forms",
-            desc = "A thin mana strip along the bottom of the power bar while a form hides your mana.", disabled = powerOff }
-        local function druidOff(get) return shown(get) or get(k("druidBars.enabled")) ~= true end
-        extras[#extras + 1] = { type = "toggle", key = k("druidBars.enabled"), label = "Druid resource bars",
-            desc = "A bar for your mana while bear or cat form shows rage or energy. Move it in unlock mode.",
-            disabled = shown }
-        extras[#extras + 1] = { type = "slider", key = k("druidBars.width"), label = "Druid bars width", min = 40, max = 300, step = 1, unit = "px",
-            desc = "How long the bar is.", disabled = druidOff }
-        extras[#extras + 1] = { type = "slider", key = k("druidBars.height"), label = "Druid bars height", min = 3, max = 20, step = 1, unit = "px",
-            desc = "How tall the bar is.", disabled = druidOff }
-        extras[#extras + 1] = { type = "toggle", key = k("druidBars.showText"), label = "Druid bars numbers",
-            desc = "How much mana you have, on the bar.", disabled = druidOff }
+            desc = "A thin mana strip along the bottom of the power bar while a form hides your mana. The druid form bars' mana bar (Druid Form Bars page) takes its place while it shows.", disabled = powerOff }
         extras[#extras + 1] = { type = "toggle", key = k("costPreview"), label = "Spell cost preview",
             desc = "While you cast, the power the spell will use is shaded on your power bar.", disabled = powerSpellOff }
         extras[#extras + 1] = { type = "color", key = k("costColor"), label = "Spell cost color",
@@ -2495,7 +2536,6 @@ local function atChoice(unit, desc)
              desc = desc,
              disabled = function(get)
                  return get(unit .. "Castbar.enabled") ~= true
-                     or (unit == "player" and get("personal.enabled") == true and get("personal.castbar") == true)
              end }
 end
 local function atOf(get, unit) return CB.At(unit, { at = get(unit .. "Castbar.at") }) end
@@ -2521,8 +2561,8 @@ local function nudge(unit, axis)
 end
 -- Above or below the frame, the bar can take the frame's width (fitFrame).
 local function fitRow(unit)
-    return { type = "toggle", key = unit .. "Castbar.fitFrame", label = CAST_WHO[unit] .. " matches the frame's width",
-             desc = "Above or below the frame, the bar is as wide as the frame. When off, it takes the width below.",
+    return { type = "toggle", key = unit .. "Castbar.fitFrame", label = CAST_WHO[unit] .. " matches the frame",
+             desc = "Above or below the frame, the bar is as wide as the frame and its ends lean like the frame's. When off, it takes the width and ends below.",
              disabled = function(get)
                  local at = atOf(get, unit)
                  return get(unit .. "Castbar.enabled") ~= true or not (at == "above" or at == "below")
@@ -2607,15 +2647,46 @@ local function castEnds(unit, rightDis, leftDis, note)
         left = { on = k("slantLeft"), flip = k("slantUnderLeft"), disabled = leftDis },
         right = { on = k("slant"), flip = k("slantUnder"), disabled = rightDis } })
 end
--- Its own angle, on the same bars the flip works on.
-local function castAngle(unit, who, notOwn)
+-- Its own angle. Under its frame (hung, sliding out, or matching the frame
+-- above or below it) it wears the frame's ends, and leans at the frame's angle
+-- unless it has its own; elsewhere it needs an angled end of its own.
+local function underFrame(unit)
+    return function(get)
+        local at = atOf(get, unit)
+        if unit == "player" then return at == "below" end
+        return at == "slide" or ((at == "above" or at == "below") and get(unit .. "Castbar.fitFrame") ~= false)
+    end
+end
+local function castAngle(unit, who)
+    local under = underFrame(unit)
+    local none = unit == "player" and "middle" or "power"
     return angleRows({ own = unit .. "Castbar.ownAngle", lean = unit .. "Castbar.lean", name = CAST_WHO[unit], what = who .. " cast bar's", since = "2.0",
-        note = unit == "player" and "Not while under the frame, between the frames or under the personal display."
-            or (unit == "target" or unit == "focus") and "Not inside the frame or sliding out under it." or "Not inside the frame.",
+        note = unit == "player" and "Under the frame, while it follows, it leans like the frame. Not between the frames."
+            or "Under the frame or matching it, while it follows, it leans like the frame. Not inside the frame.",
         disabled = function(get)
-            return notOwn(get) or (unit == "player" and atOf(get, "player") == "personal")
-                or (get(unit .. "Castbar.slant") ~= true and get(unit .. "Castbar.slantLeft") ~= true)
+            if get(unit .. "Castbar.enabled") ~= true or atOf(get, unit) == none then return true end
+            if under(get) then return false end
+            return get(unit .. "Castbar.slant") ~= true and get(unit .. "Castbar.slantLeft") ~= true
         end })
+end
+-- A cast bar's end menu: off while it's off or has no ends of its own there
+-- (inside the frame, between the frames). Under its frame the menus count
+-- once it has its own angle; following, it wears the frame's ends. right:
+-- the player's right end, which also works between the frames and keeps a
+-- bar under the frame square on Straight.
+local function endsOff(unit, right)
+    local under = underFrame(unit)
+    return function(get)
+        if get(unit .. "Castbar.enabled") ~= true then return true end
+        local at = atOf(get, unit)
+        if unit == "player" then
+            if right then return false end
+            if at == "middle" then return true end
+        elseif at == "power" then
+            return true
+        end
+        return under(get) and get(unit .. "Castbar.ownAngle") ~= true
+    end
 end
 
 -- A raid page: Raid 10, 20 or 40 (Raid.lua's setups by raid size).
@@ -2665,6 +2736,8 @@ local function raidPage(size)
           desc = "Your own tile sits with the raid's. When off, only the rest of the raid shows.", disabled = off("raid.enabled") },
         frameEndRows("raid", "raid", "Tile", off("raid.enabled"))[1],
         frameEndRows("raid", "raid", "Tile", off("raid.enabled"))[2],
+        frameEndRows("raid", "raid", "Tile", off("raid.enabled"))[3],
+        frameEndRows("raid", "raid", "Tile", off("raid.enabled"))[4],
         { type = "toggle", key = "raid.fillVertical", label = "Fill upward",
           desc = "The health bar fills bottom to top instead of across.", disabled = off("raid.enabled") },
         { type = "toggle", key = "raid.showPower", label = "Power bar",
@@ -2750,6 +2823,7 @@ local function raidPage(size)
               desc = "Tank, healer or damage, from the role they picked. Nothing shows for an unknown or unset role.",
               disabled = off("raid.enabled") },
         }, targetItems(function(s) return "raid." .. s end, "raid.enabled")) },
+        raidPetCard(),
         size == 10 and { label = "Leader tools", items = {
             { type = "toggle", key = "leader.enabled", label = "Leader tools", anySize = true,
               desc = "A small crown tab that opens ready check, role check, a pull timer, and target and world markers. It shows while you lead the group or assist in a raid. When off, these are only in the game's slash commands.",
@@ -2783,9 +2857,17 @@ end
 
 -- Each cast bar's cards, which sit on its frame's page under the Cast bar tab (framePage).
 -- The player's border card says whose it is, since the frame has a border card of its own.
-local function castShell(bar)
+-- notOwn: grays the rows out while the bar has none of its own (inside the frame).
+local function castShell(bar, notOwn)
     local card = shellCard(bar, bar .. ".enabled", true)
     card.label = "Cast bar border and shadow"
+    if notOwn then
+        card.desc = card.desc .. " Not inside the frame, where it's part of the frame."
+        for _, item in ipairs(card.items) do
+            local was = item.disabled
+            item.disabled = function(get) return notOwn(get) or (was and was(get)) or false end
+        end
+    end
     return card
 end
 local PLAYER_CAST = {
@@ -2811,18 +2893,18 @@ local PLAYER_CAST = {
         { type = "toggle", key = "playerCastbar.showIcon", label = "Your cast bar spell icon",
           desc = "The spell's icon at the end of your cast bar. Not while under the frame, where the portrait ring covers that spot, or between the frames.", disabled = notMiddleOwn },
         castEnds("player", off("playerCastbar.enabled"),
-            function(get) return notMiddleOwn(get) or atOf(get, "player") == "personal" end,
-            "Under the frame it follows the frame's own ends (Straight there keeps it square), between the frames both ends lean, and under the personal display it takes the display's.")[1],
+            endsOff("player"),
+            "Under the frame, while it follows the Slant angle, it wears the frame's ends (Straight on the right keeps it square); with its own angle it takes these. Between the frames both ends lean.")[1],
         castEnds("player", off("playerCastbar.enabled"),
-            function(get) return notMiddleOwn(get) or atOf(get, "player") == "personal" end,
-            "Under the frame it follows the frame's own ends (Straight there keeps it square), between the frames both ends lean, and under the personal display it takes the display's.")[2],
-        castAngle("player", "your", notMiddleOwn)[1],
-        castAngle("player", "your", notMiddleOwn)[2],
+            endsOff("player"),
+            "Under the frame, while it follows the Slant angle, it wears the frame's ends (Straight on the right keeps it square); with its own angle it takes these. Between the frames both ends lean.")[2],
+        castAngle("player", "your")[1],
+        castAngle("player", "your")[2],
         { type = "toggle", key = "playerCastbar.reverseFill", label = "Your cast bar fills right to left",
           desc = "Your cast bar fills from the right. Not while under the frame or between the frames.", disabled = notMiddleOwn },
         strataRow("playerCastbar.strata", "Your cast bar layer", "The layer your cast bar draws in.",
-            function(get) return notMiddleOwn(get) or atOf(get, "player") == "personal" end,
-            " Under the frame, between the frames or under the personal display, it draws with the frame instead."),
+            notMiddleOwn,
+            " Under the frame or between the frames, it draws with the frame instead."),
     } },
     castShell("playerCastbar"),
     DaylightUI.Fade.Card("playerCastbar.fade.", nil, off("playerCastbar.enabled"), "Your cast bar", { noFloat = true }),
@@ -2848,16 +2930,17 @@ local TARGET_CAST = {
         { type = "toggle", key = "targetCastbar.showIcon", label = "Target cast bar spell icon",
           desc = "The spell's icon at the end of your target's cast bar. Not inside the frame or sliding out under it.",
           disabled = notOwnBar("target") },
-        castEnds("target", notOwnBar("target"), notOwnBar("target"), "Not inside the frame or sliding out under it, where it follows the frame's own ends.")[1],
-        castEnds("target", notOwnBar("target"), notOwnBar("target"), "Not inside the frame or sliding out under it, where it follows the frame's own ends.")[2],
-        castAngle("target", "your target's", notOwnBar("target"))[1],
-        castAngle("target", "your target's", notOwnBar("target"))[2],
+        castEnds("target", endsOff("target"), endsOff("target"), "Not inside the frame. Sliding out under it or matching it above or below, it wears the frame's ends while it follows the Slant angle, and these once it has its own angle.")[1],
+        castEnds("target", endsOff("target"), endsOff("target"), "Not inside the frame. Sliding out under it or matching it above or below, it wears the frame's ends while it follows the Slant angle, and these once it has its own angle.")[2],
+        castAngle("target", "your target's")[1],
+        castAngle("target", "your target's")[2],
         { type = "toggle", key = "targetCastbar.reverseFill", label = "Target cast bar fills right to left",
           desc = "Your target's cast bar fills from the right. Not inside the frame or sliding out under it.",
           disabled = notOwnBar("target") },
         strataRow("targetCastbar.strata", "Target cast bar layer", "The layer your target's cast bar draws in.",
             notOwnBar("target"), " Inside the frame or sliding out under it, it draws with the frame instead. Same as frame keeps it with the frame wherever it stands.", true),
     } },
+    castShell("targetCastbar", notOwnSize("target")),
     castTextCard("target", "Target", "your target's", true),
 }
 local FOCUS_CAST = {
@@ -2880,16 +2963,17 @@ local FOCUS_CAST = {
         { type = "toggle", key = "focusCastbar.showIcon", label = "Focus cast bar spell icon",
           desc = "The spell's icon at the end of your focus's cast bar. Not inside the frame or sliding out under it.",
           disabled = notOwnBar("focus") },
-        castEnds("focus", notOwnBar("focus"), notOwnBar("focus"), "Not inside the frame or sliding out under it, where it follows the frame's own ends.")[1],
-        castEnds("focus", notOwnBar("focus"), notOwnBar("focus"), "Not inside the frame or sliding out under it, where it follows the frame's own ends.")[2],
-        castAngle("focus", "your focus's", notOwnBar("focus"))[1],
-        castAngle("focus", "your focus's", notOwnBar("focus"))[2],
+        castEnds("focus", endsOff("focus"), endsOff("focus"), "Not inside the frame. Sliding out under it or matching it above or below, it wears the frame's ends while it follows the Slant angle, and these once it has its own angle.")[1],
+        castEnds("focus", endsOff("focus"), endsOff("focus"), "Not inside the frame. Sliding out under it or matching it above or below, it wears the frame's ends while it follows the Slant angle, and these once it has its own angle.")[2],
+        castAngle("focus", "your focus's")[1],
+        castAngle("focus", "your focus's")[2],
         { type = "toggle", key = "focusCastbar.reverseFill", label = "Focus cast bar fills right to left",
           desc = "Your focus's cast bar fills from the right. Not inside the frame or sliding out under it.",
           disabled = notOwnBar("focus") },
         strataRow("focusCastbar.strata", "Focus cast bar layer", "The layer your focus's cast bar draws in.",
             notOwnBar("focus"), " Inside the frame or sliding out under it, it draws with the frame instead. Same as frame keeps it with the frame wherever it stands.", true),
     } },
+    castShell("focusCastbar", notOwnSize("focus")),
     castTextCard("focus", "Focus", "your focus's"),
 }
 local PARTY_CAST = {
@@ -2919,6 +3003,7 @@ local PARTY_CAST = {
         { type = "toggle", key = "partyCastbar.reverseFill", label = "Party cast bar fills right to left",
           desc = "Each detached cast bar fills from the right.", disabled = notOwnBar("party") },
     } },
+    castShell("partyCastbar", notOwnSize("party")),
     castTextCard("party", "Party", "each party member's", true),
 }
 
@@ -2968,8 +3053,8 @@ ns.OPTIONS = { pages = {
     { id = "colors", label = "Look", desc = "The frames' shape, class icons, and the bars' and names' colors on every unit frame.", groups = {
         { label = "Frame shape", items = {
             styleRow("look.style", false),
-            { type = "slider", key = "look.slant", label = "Slant angle", min = 0.05, max = 0.4, step = 0.01, unit = "%",
-              desc = "How far the frames' angled ends lean, on every unit frame and cast bar. 21% is the usual look." },
+            { type = "slider", key = "look.slant", label = "Slant angle", min = 0.05, max = 1, step = 0.01, unit = "%",
+              desc = "How far the frames' angled ends lean, as a share of each bar's height, on every unit frame and bar that follows it (each can have its own angle on its page). 21% is the usual look, 100% is 45 degrees." },
         } },
         { label = "Health and names", items = DaylightUI.Options.Join({
             { type = "dropdown", key = "colors.health", label = "Health bar color",
@@ -3026,7 +3111,19 @@ ns.OPTIONS = { pages = {
               desc = "Power gradient: each power type's pair from the Gradients page (mana, rage, energy, focus)." },
             { type = "color", key = "colors.powerColor", label = "Custom power color",
               desc = "Every power bar's color when Power bar color is One color.", disabled = function(get) return get("colors.power") ~= "custom" end },
-        }, stopsRows("colors.powerGradient", "colors.power", "power", "every power bar")) },
+        }, stopsRows("colors.powerGradient", "colors.power", "power", "every power bar"), {
+            { type = "toggle", key = "colors.rageStance", label = "Rage color by stance", since = "2.6",
+              desc = "A warrior's own rage bar takes a color for each stance, and the new color sweeps across the bar when you switch. Other warriors' rage keeps the usual color: the game doesn't tell you their stance." },
+            { type = "color", key = "colors.rageBattle", label = "Battle Stance rage color", since = "2.6",
+              desc = "Your rage bar's color in Battle Stance when Rage color by stance is on.",
+              hidden = function(get) return get("colors.rageStance") ~= true end },
+            { type = "color", key = "colors.rageDefensive", label = "Defensive Stance rage color", since = "2.6",
+              desc = "Your rage bar's color in Defensive Stance when Rage color by stance is on.",
+              hidden = function(get) return get("colors.rageStance") ~= true end },
+            { type = "color", key = "colors.rageBerserker", label = "Berserker Stance rage color", since = "2.6",
+              desc = "Your rage bar's color in Berserker Stance when Rage color by stance is on.",
+              hidden = function(get) return get("colors.rageStance") ~= true end },
+        }) },
         { label = "Aggro", desc = "The ring (or name tab, or raid tile) that turns red while something is attacking the unit; an elite's dragon keeps its color, its eyes catch fire.", items = {
             { type = "dropdown", key = "colors.threat", label = "Aggro color",
               values = { health = "Same as Hostile", custom = "One color" }, order = { "health", "custom" },
@@ -3038,7 +3135,18 @@ ns.OPTIONS = { pages = {
         } },
         { label = "Heals and shields", desc = "The bars that hang off the end of the health for incoming heals and absorb shields. An overshield (a shield bigger than the health missing) follows the shield.", items = {
             { type = "color", key = "colors.healColor", label = "Incoming heals",
-              desc = "The color of the stretch past the health for heals on their way." },
+              desc = "The color of the stretch past the health for heals on their way. With your heals in their own color, this is everyone else's." },
+            { type = "dropdown", key = "colors.ownHealPaint", label = "Your heals", since = "2.5",
+              values = { heals = "Same as incoming heals", custom = "One color" }, order = { "heals", "custom" },
+              desc = "Your own heals on their way in the incoming heals' color, or in a color of their own, shown before everyone else's." },
+            { type = "color", key = "colors.ownHealColor", label = "Custom color for your heals", since = "2.5",
+              desc = "Your heals' color when Your heals is One color.",
+              disabled = function(get) return get("colors.ownHealPaint") ~= "custom" end },
+            { type = "toggle", key = "colors.healAbsorbs", label = "Heal absorbs", since = "2.5",
+              desc = "Effects that soak up healing, as stripes back over the end of the health. Heals on their way eat into them first. They show where incoming heals do." },
+            { type = "color", key = "colors.healAbsorbColor", label = "Heal absorb color", since = "2.5",
+              desc = "The color of the heal absorb stripes.",
+              disabled = function(get) return get("colors.healAbsorbs") ~= true end },
             { type = "toggle", key = "colors.overheal", label = "Overheal",
               desc = "A heal bigger than the health missing runs a little past the health's end, so you see it would overheal. When off, the heal stops where the health is full." },
             { type = "color", key = "colors.absorbColor", label = "Absorb shields",
@@ -3156,7 +3264,7 @@ ns.OPTIONS = { pages = {
             { type = "toggle", key = "swing.attach", invert = true, label = "Detach as group",
               desc = "Takes the bars out from under the player frame so you can move them together (/dui unlock); they slide out of their own box. When off, they hang under the player frame, under the cast bar while it hangs there, even with the cast bar detached. With your cast bar between your frame and the target's, they fan out under it instead, each a little wider.",
               disabled = function(get)
-                  return get("swing.enabled") ~= true or (get("personal.enabled") == true and get("personal.swing") == true)
+                  return get("swing.enabled") ~= true
               end },
             { type = "slider", key = "swing.width", label = "Swing timer width", min = 80, max = 500, step = 1,
               desc = "How wide the swing timer bars are. Only when detached as a group. Hung under the player frame, the bars match its width.",
@@ -3242,6 +3350,92 @@ ns.OPTIONS = { pages = {
               func = function() DaylightUI.OptionsPanel.Show("gradients") end },
         }, stopsRows("swing.customGradient", "swing.fill", "swing timer", "the swing timer bars", off("swing.enabled"))) },
     } },
+    { id = "druidbars", label = "Druid Form Bars", desc = "Druids: the rage and energy each form will start with, and your mana while in a form.", groups = (function()
+        local dis = off("druid.enabled")
+        local function moved(get) return get("druid.enabled") ~= true or get("druid.attach") == true end
+        return {
+        { label = "Druid form bars", items = {
+            { type = "toggle", key = "druid.enabled", label = "Show the druid form bars",
+              desc = "A bar for each form you're not in: the rage Bear Form will start with and the energy Cat Form will start with, Furor included. In Bear or Cat Form, your mana too. Only druids see them." },
+            { type = "dropdown", key = "druid.layout", label = "Druid form bars layout",
+              values = { under = "Under the player frame", over = "Over the player frame", pills = "Form icons" }, order = { "under", "over", "pills" },
+              desc = "Under the player frame: bars as wide as the frame, carrying on its angled ends, with your cast bar hanging below them. Over the player frame: two small bars over its right half. Form icons: each form's icon with a short bar, above the frame.",
+              disabled = dis },
+            { type = "toggle", key = "druid.attach", invert = true, label = "Detach the druid form bars",
+              desc = "Takes the bars away from the player frame so you can move them on their own (/dui unlock). When off, they stay with the player frame.",
+              disabled = dis },
+            { type = "slider", key = "druid.width", label = "Druid form bars width", min = 0, max = 400, step = 1, unit = "px",
+              desc = "How long each bar is. 0 fits the layout: the player frame's width under it, 94 over it, 47 beside each form icon.",
+              disabled = function(get) return get("druid.enabled") ~= true or (get("druid.attach") == true and get("druid.layout") == "under") end },
+            { type = "slider", key = "druid.height", label = "Druid form bars height", min = 3, max = 30, step = 1, unit = "px",
+              desc = "How tall each bar is, inside its border.", disabled = dis },
+            { type = "slider", key = "druid.spacing", label = "Druid form bars spacing", min = 0, max = 12, step = 1, unit = "px",
+              desc = "The gap between the bars.", disabled = dis },
+            { type = "slider", key = "druid.iconSize", label = "Form icon size", min = 10, max = 40, step = 1, unit = "px",
+              desc = "How big each form's icon is in the Form icons layout.", disabled = dis,
+              hidden = function(get) return get("druid.layout") ~= "pills" end },
+            { type = "toggle", key = "druid.growUp", label = "Druid form bars grow upward",
+              desc = "The first bar at the bottom, the others above it. Only when detached.", disabled = moved },
+            { type = "toggle", key = "druid.reverseFill", label = "Druid form bars fill right to left",
+              desc = "The bars fill from the right. Only when detached: under the player frame they fill the way its own bars do.", disabled = moved },
+        } },
+        { label = "Which bars", items = {
+            { type = "toggle", key = "druid.showMana", label = "Mana bar in a form",
+              desc = "Your mana while you're in Bear or Cat Form. While it shows, the thin mana strip on the power bar steps aside.", disabled = dis },
+            { type = "toggle", key = "druid.showRage", label = "Bear Form rage bar",
+              desc = "The rage Bear Form will start with: 10 at Furor rank 5. Below rank 5 Furor's chance shows as a faint part, and the number counts only the sure part.", disabled = dis },
+            { type = "toggle", key = "druid.showEnergy", label = "Cat Form energy bar",
+              desc = "The energy Cat Form will start with: with Furor, part of the energy you left Cat Form with, plus energy for each second out of Bear and Cat Form, up to Furor's most. A faint part shows how far it still climbs.", disabled = dis },
+            { type = "toggle", key = "druid.showFormBar", label = "Current form's bar",
+              desc = "Also a bar for the form you're in: its live rage or energy, or your mana in caster form.", disabled = dis },
+            { type = "dropdown", key = "druid.furor", label = "Furor rank",
+              values = { auto = "Automatic", ["0"] = "0", ["1"] = "1", ["2"] = "2", ["3"] = "3", ["4"] = "4", ["5"] = "5" },
+              order = { "auto", "0", "1", "2", "3", "4", "5" },
+              desc = "Automatic reads it from your talents. Set it yourself if the bars ever disagree with what a shift gives you.", disabled = dis },
+        } },
+        { label = "Text", items = {
+            { type = "toggle", key = "druid.showText", label = "Druid form bars numbers",
+              desc = "How much each bar holds, written on it.", disabled = dis },
+            { type = "dropdown", key = "druid.textFormat", label = "Druid form bars number format",
+              values = ns.DruidBars.TEXT_FORMATS, order = ns.DruidBars.TEXT_ORDER,
+              desc = "How the number on each bar is written.",
+              disabled = function(get) return get("druid.enabled") ~= true or get("druid.showText") ~= true end },
+            { type = "toggle", key = "druid.showLabel", label = "Form names on the druid form bars",
+              desc = "Bear, Cat or Mana at the start of each bar. The Form icons layout shows the icons instead.", disabled = dis },
+            { type = "slider", key = "druid.textSize", label = "Druid form bars text size", min = 6, max = 20, step = 1,
+              desc = "The names and numbers on the bars. Kept small enough for the bar.", disabled = dis },
+            fontRow("druid.media.font", "Druid form bars font", "The names and numbers on the druid form bars", dis),
+        } },
+        { label = "Look", items = {
+            barRows("druid.media.bar", "the druid form bars", "Druid form bars", dis)[1],
+            barRows("druid.media.bar", "the druid form bars", "Druid form bars", dis)[2],
+            { type = "dropdown", key = "druid.fill", label = "Druid form bars fill style",
+              values = { pair = "Two-color gradient", plain = "One color each" }, order = { "pair", "plain" },
+              desc = "Each bar in its power's two-color gradient (set on the Gradients page, with the power bars) or in one color you pick.", disabled = dis },
+            { type = "color", key = "druid.colors.mana", label = "Druid mana bar color", hidden = fillIsNot("druid.fill", "plain"),
+              desc = "The mana bar's color when the fill style is One color each.", disabled = dis },
+            { type = "color", key = "druid.colors.rage", label = "Druid rage bar color", hidden = fillIsNot("druid.fill", "plain"),
+              desc = "The rage bar's color when the fill style is One color each.", disabled = dis },
+            { type = "color", key = "druid.colors.energy", label = "Druid energy bar color", hidden = fillIsNot("druid.fill", "plain"),
+              desc = "The energy bar's color when the fill style is One color each.", disabled = dis },
+            { type = "button", label = "Druid form bars gradients", text = "Edit",
+              desc = "Opens the Gradients page, where the Mana, Rage and Energy pairs are.",
+              hidden = fillIsNot("druid.fill", "pair"),
+              func = function() DaylightUI.OptionsPanel.Show("gradients") end },
+            { type = "slider", key = "druid.faintAlpha", label = "Druid form bars faint part opacity", min = 0.1, max = 0.6, step = 0.05,
+              desc = "How strong the faint part is: Furor's chance of rage, and the energy still to come back.", disabled = dis },
+            DaylightUI.Options.EndRows({ name = "Druid form bars", disabled = moved, note = "Under the player frame they follow its own ends.",
+                left = { on = "druid.slantLeft", flip = "druid.slantUnderLeft" }, right = { on = "druid.slant", flip = "druid.slantUnder" } })[1],
+            DaylightUI.Options.EndRows({ name = "Druid form bars", disabled = moved, note = "Under the player frame they follow its own ends.",
+                left = { on = "druid.slantLeft", flip = "druid.slantUnderLeft" }, right = { on = "druid.slant", flip = "druid.slantUnder" } })[2],
+            angleRows({ own = "druid.ownAngle", lean = "druid.lean", name = "Druid form bars", what = "the druid form bars'",
+                        note = "Only when detached.", disabled = moved })[1],
+            angleRows({ own = "druid.ownAngle", lean = "druid.lean", name = "Druid form bars", what = "the druid form bars'",
+                        note = "Only when detached.", disabled = moved })[2],
+        } },
+        shellCard("druid", "druid.enabled", true),
+        }
+    end)() },
 
     { id = "personal", label = "Personal Display", preview = { "personal" },
       sample = function(parent) return ns.PageSample.New("personal", parent) end, desc = "Your health and power just under your character, the way Legion's personal display sat at your feet.", groups = {
@@ -3311,13 +3505,22 @@ ns.OPTIONS = { pages = {
             { type = "slider", key = "personal.comboX", label = "Personal combo points left / right", min = -50, max = 50, step = 1, unit = "px",
               desc = "Nudges the personal display's row of combo points sideways.", disabled = offAny("personal.enabled", "personal.combo") },
             { type = "slider", key = "personal.comboY", label = "Personal combo points up / down", min = -50, max = 50, step = 1, unit = "px",
-              desc = "Nudges the personal display's row of combo points up or down. Docked cast and swing bars stay below it.", disabled = offAny("personal.enabled", "personal.combo") },
+              desc = "Nudges the personal display's row of combo points up or down.", disabled = offAny("personal.enabled", "personal.combo") },
         } },
-        { label = "Docked bars", desc = "Your cast bar and swing timers under the personal display, as wide as it and cut like it.", items = {
-            { type = "toggle", key = "personal.swing", label = "Swing timers on the personal display",
-              desc = "Moves your swing timers under the personal display, as wide as it.", disabled = off("personal.enabled") },
-            { type = "toggle", key = "personal.castbar", label = "Cast bar on the personal display",
-              desc = "Moves your cast bar under the personal display, as wide as it.", disabled = off("personal.enabled") },
+        { label = "Docked bars", desc = "Your cast bar and swing timers standing on their own move with the personal display as the camera zooms. They keep their own look and the spot you gave them: place them in /dui unlock, where the display holds still. Bars under, above or beside the player frame stay with the frame.", items = {
+            { type = "toggle", key = "personal.swing", label = "Swing timers follow the personal display",
+              desc = "Your swing timers move with the personal display, keeping their own look and spot. Only swing timers detached from the player frame follow it: turn on Detach as group, or detach a bar on its own, on the Swing Timer page.",
+              disabled = function(get)
+                  if get("personal.enabled") ~= true then return true end
+                  if get("swing.attach") == false then return false end
+                  for _, hand in ipairs(SWING_HANDS) do
+                      if get("swing.bars." .. hand[1] .. ".detach") == true then return false end
+                  end
+                  return true
+              end },
+            { type = "toggle", key = "personal.castbar", label = "Cast bar follows the personal display",
+              desc = "Your cast bar moves with the personal display, keeping its own look and spot. Only a cast bar on its own follows it: set Your cast bar position to On its own on the Cast Bars page.",
+              disabled = function(get) return get("personal.enabled") ~= true or get("playerCastbar.at") ~= "free" end },
         } },
         shellCard("personal", "personal.enabled"),
         DaylightUI.Options.BarFxCard({ module = "UnitFrames", choices = {

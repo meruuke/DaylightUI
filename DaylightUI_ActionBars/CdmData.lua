@@ -803,7 +803,7 @@ function Data.PieceBlock(set, id)
     local look = function(k) return Data.PieceLook(set, id, k) end
     return { kind = shape, dir = "row", grow = "start", wrap = "down", perLine = 1, spacing = 0,
         size = h, width = w, x = 0, y = 0,
-        color = look("color"), icon = look("icon"), text = look("text"), time = look("time"),
+        color = look("color"), barStops = look("barStops"), icon = look("icon"), text = look("text"), time = look("time"),
         back = look("back"), backColor = look("backColor"), backGradient = look("backGradient"),
         iconText = shape == "icon" and Data.TextOf(set, id) or nil,
         barText = shape == "bar" and Data.TextOf(set, id, Data.BAR_TEXT_KEYS) or nil,
@@ -1341,6 +1341,12 @@ Data.SPELL_FIELDS = {
     hideActive = { bool = true }, hideMissing = { bool = true },
     readySound = { sound = true }, usableSound = { sound = true }, buffSound = { sound = true }, buffEndSound = { sound = true },
 }
+-- Each glow's color pick (<glow>Mode: unset reads Solid when a color was saved, else
+-- Accent) and its own two colors for Gradient (<glow>Gradient {lo,hi}).
+for _, glow in ipairs({ "glow", "readyGlow", "usableGlow", "upGlow", "clipGlow", "missingGlow" }) do
+    Data.SPELL_FIELDS[glow .. "Mode"] = { values = { "accent", "solid", "gradient" } }
+    Data.SPELL_FIELDS[glow .. "Gradient"] = { gradient = true }
+end
 
 local function oneOf(list, v)
     for _, x in ipairs(list) do if x == v then return true end end

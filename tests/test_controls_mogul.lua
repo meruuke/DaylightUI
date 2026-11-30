@@ -683,13 +683,11 @@ T.test("controls_mogul: stack_ease_glides_and_fades", function()
     end
     fill(false)
     local before = s:Spots()
-    local fades, real = {}, DUI.Motion.Fade
-    DUI.Motion.Fade = function(r, from, to, dur) fades[#fades + 1] = { r = r, from = from, dur = dur }; return real(r, from, to, dur) end
     local pieces = fill(true)
     s:Ease(before)
     local plate, weapons = pieces[3], pieces[4]
-    T.eq(fades[1].r, plate, "the new row fades in")
-    T.eq(fades[1].dur, DUI.Motion.NORMAL)
+    T.eq(plate:GetAlpha(), 0, "the new row waits its turn")
+    T.truthy(DUI.Win.Feel.Moving(plate), "and lifts in (Feel.Piece)")
     local y0 = before.weapons
     local y = -select(5, weapons:GetPoint(1))
     T.eq(y, y0, "the row below starts where it was")
@@ -698,7 +696,6 @@ T.test("controls_mogul: stack_ease_glides_and_fades", function()
     T.truthy(y > y0 and y < weapons.stackY, "gliding down: " .. y)
     tweens(DUI, 1)
     T.eq(-select(5, weapons:GetPoint(1)), weapons.stackY)
-    DUI.Motion.Fade = real
     -- motion off: everything at its spot
     DUI:Set("general", "motion", false)
     before = s:Spots()
@@ -995,4 +992,40 @@ T.test("controls_mogul: the D-pad scrolls a table at its edge and stays on the s
     T.eq(t.at, 0, "a row in the middle moves nothing")
     DUI.Pad.focused = nil
     _G.SmartNavigation, _G.InputUtil, _G.GamepadMode = was, nil, nil
+end)
+
+-- The game's item lists (the Auction House rows) show the try-on cursor while
+-- the dressing-room key is held over an item, and put the normal one back when
+-- it's let go or the mouse leaves (AuctionHouseUtil.LineOnUpdate).
+T.test("controls_mogul: item_rows_show_the_try_on_cursor", function()
+    local DUI = stub.Load()
+    local Parts = DUI.Win.Parts
+    local page = CreateFrame("Frame", nil, UIParent)
+    page:SetSize(432, 500)
+    local t = Parts.Table(page, {
+        head = COLS, rowHeight = { line = Parts.LINE },
+        fill = { line = function() end },
+        link = function(d) return d.link end,
+    })
+    t.view:SetSize(400, 400)
+    t:SetRows({ { kind = "line", link = "|Hitem:2589|h[Linen Cloth]|h" } })
+    local cursor, held = "normal", true
+    local olds = { _G.ShowInspectCursor, _G.ResetCursor, _G.IsModifiedClick }
+    _G.ShowInspectCursor = function() cursor = "inspect" end
+    _G.ResetCursor = function() cursor = "normal" end
+    _G.IsModifiedClick = function(action) return action == "DRESSUP" and held end
+    local row = t.shown[1]
+    stub.MouseEnter(row)
+    T.eq(cursor, "inspect", "Ctrl held as the mouse comes over the row")
+    held = false
+    stub.FireEvent("MODIFIER_STATE_CHANGED", "LCTRL", 0)
+    T.eq(cursor, "normal", "let go of Ctrl")
+    held = true
+    stub.FireEvent("MODIFIER_STATE_CHANGED", "LCTRL", 1)
+    T.eq(cursor, "inspect", "pressed again while still over it")
+    stub.MouseLeave(row)
+    T.eq(cursor, "normal", "the mouse leaves")
+    stub.FireEvent("MODIFIER_STATE_CHANGED", "LCTRL", 1)
+    T.eq(cursor, "normal", "Ctrl off the row changes nothing")
+    _G.ShowInspectCursor, _G.ResetCursor, _G.IsModifiedClick = olds[1], olds[2], olds[3]
 end)

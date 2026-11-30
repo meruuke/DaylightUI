@@ -98,6 +98,13 @@ local function makeRow(parent)
     b.pick = tex(b, "BORDER", Win.Parts.PICKED)
     b.pick:SetAllPoints(b)
     b.pick:Hide()
+    -- The picked row's accent edge, on the wash so it travels with it.
+    b.pickEdge = tex(b, "BORDER")
+    b.pickEdge:SetDrawLayer("BORDER", 1)
+    b.pickEdge:SetWidth(Win.Parts.PICK_EDGE)
+    b.pickEdge:SetPoint("TOPLEFT", b.pick, "TOPLEFT", 0, 0)
+    b.pickEdge:SetPoint("BOTTOMLEFT", b.pick, "BOTTOMLEFT", 0, 0)
+    b.pickEdge:Hide()
     b.sep = tex(b, "BORDER", Rows.SEP)
     b.sep:SetHeight(1)
     b.sep:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", Rows.SEP_INSET, 0)
@@ -194,7 +201,8 @@ end
 -- spec: { kind (pool), height, text, color, sub, subColor, note (third line), value,
 -- valueColor, age, roles = { { role, open } }, dot (status dot color), picked, dim, sep (a line
 -- under the row),
--- id (identity across refills, for Stack:Ease), onClick(b), onMenu(b), onEnter(b) }
+-- id (identity across refills, for Stack:Ease), onClick(b), onMenu(b), onEnter(b),
+-- action = { tip, onClick(b), icon (a Media file, default Rows.ACTION_ICON) } }
 function Rows.Row(stack, spec)
     local h = spec.height or Rows.GROUP
     local b = stack:Piece(spec.kind or "row", makeRow, h, 2, spec.id)
@@ -220,6 +228,8 @@ function Rows.Row(stack, spec)
     if n > 0 then room = room + n * (W().ROLE + 3) end
     local action = spec.action ~= nil
     b.action:SetShown(action)
+    -- spec.action.icon: another Media icon than Invite's (a friend's friend's "+" request).
+    if action then b.action.SetIcon(spec.action.icon or Rows.ACTION_ICON) end
     if action then room = room + Rows.ACTION_W + Rows.ACTION_INSET - 4 end
     local vw = b.value:GetStringWidth()
     if (spec.value or "") ~= "" and type(vw) == "number" then room = math.max(room, vw + 18) end
@@ -254,10 +264,17 @@ function Rows.Row(stack, spec)
     return b
 end
 
-function Rows.Pick(b, on)
-    if b.spec then b.spec.picked = on end
-    b.pick:SetShown(on)
-    if on then Style.PaintAccent(b.pick, 0.16) end
+-- still: one of several picked at once (the listing's activities), never traveling.
+function Rows.Pick(b, on, still)
+    local spec = b.spec
+    still = still or (spec and spec.multi)
+    if spec then spec.picked = on end
+    if on then
+        Style.PaintAccent(b.pick, 0.16)
+        Style.PaintAccent(b.pickEdge, 1, "VERTICAL")
+    end
+    b.pickEdge:SetShown(on)
+    Win.Parts.PickWash(b, b.pick, on, spec and (spec.id or spec.text) or b, still)
 end
 
 -- Group members: who's in, which roles are still needed
@@ -364,5 +381,5 @@ function Rows.Menu(owner, name, canInvite)
     end
     W().OpenMenu(owner, keys, values, nil, function(k)
         if k == "whisper" then ns.Data.Whisper(name) elseif k == "invite" then ns.Data.Invite(name) end
-    end, nil, { atCursor = true })
+    end, nil, { atCursor = true, whisper = { whisper = { name = name } } })
 end

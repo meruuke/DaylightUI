@@ -229,7 +229,8 @@ local function installInventory()
     -- S().aim = { kind = "enchant"|"condition", fits = { [slot id] = true } }.
     local function aimed(kind) return S().aim ~= nil and S().aim.kind == kind end
     local function fits(loc) return S().aim ~= nil and S().aim.fits[loc.equipmentSlotIndex] == true end
-    _G.ItemLocation = { CreateFromEquipmentSlot = function(_, id) return { equipmentSlotIndex = id } end }
+    _G.ItemLocation = { CreateFromEquipmentSlot = function(_, id) return { equipmentSlotIndex = id } end,
+        CreateFromBagAndSlot = function(_, bag, slot) return { bagID = bag, slotIndex = slot } end }
     _G.C_Spell = _G.C_Spell or {}
     C_Spell.TargetSpellIsEnchanting = function() return aimed("enchant") end
     C_Spell.TargetSpellChecksItemCondition = function() return aimed("condition") end
@@ -331,6 +332,17 @@ local function installModelAndMenus()
     _G.IsTitleKnown = function(i) return titles[i] ~= nil and titles[i].known == true end
     _G.GetTitleName = function(i) return titles[i] and titles[i].name end
     _G.GetCurrentTitle = function() return S().title or 0 end
+    -- The game's own name line (CharacterFrame's title): the title's side
+    -- comes from its "%s" in the game's data, which a title may carry as
+    -- `format`; GetTitleName alone doesn't always say it with a space.
+    _G.UnitPVPName = function(unit)
+        local name = UnitName(unit)
+        local t = unit == "player" and titles[S().title or 0]
+        if not t then return name end
+        if t.format then return (string.gsub(t.format, "%%s", name)) end
+        if string.sub(t.name, 1, 1) == " " then return name .. t.name end
+        return t.name .. name
+    end
     -- Only the game's own code may change your title: from addon code the
     -- client refuses it (ADDON_ACTION_BLOCKED "SetCurrentTitle()", seen in game).
     _G.SetCurrentTitle = function(i)
@@ -552,8 +564,36 @@ local function installCurrency(spec)
             return d
         end,
         ExpandCurrencyList = function(i, on) record("ExpandCurrency", { i, on }) end,
-        SetCurrencyBackpack = function(i, on) record("Backpack", { i, on }) end,
+        SetCurrencyBackpack = function(i, on)
+            record("Backpack", { i, on })
+            if list[i] then list[i].isShowInBackpack = on end
+        end,
+        SetCurrencyUnused = function(i, on) record("Unused", { i, on }) end,
         GetCurrencyDescription = function(id) return "What currency " .. tostring(id) .. " is for." end,
+        GetCurrencyListLink = function(i) return list[i] and ("|Hcurrency:" .. tostring(list[i].currencyID) .. "|h[" .. list[i].name .. "]|h") end,
+        -- The backpack's list: the currencies marked for it, in list order.
+        GetBackpackCurrencyInfo = function(n)
+            local k = 0
+            for _, c in ipairs(list) do
+                if c.isShowInBackpack and not c.isHeader then
+                    k = k + 1
+                    if k == n then return { name = c.name, quantity = c.quantity, currencyTypesID = c.currencyID } end
+                end
+            end
+        end,
+        -- Transfers: spec.transfer = { ready = bool, [currency id] = { ok, reason } }.
+        RequestCurrencyDataForAccountCharacters = function() record("RequestAccountData", true) end,
+        IsAccountCharacterCurrencyDataReady = function() return not (spec.transfer and spec.transfer.ready == false) end,
+        IsCurrencyTransferInProgress = function() return false end,
+        IsAccountTransferableCurrency = function(id)
+            for _, c in ipairs(list) do if c.currencyID == id then return c.isAccountTransferable == true end end
+            return false
+        end,
+        CanTransferCurrency = function(id)
+            local t = spec.transfer and spec.transfer[id]
+            if t then return t[1], t[2] end
+            return true, nil
+        end,
     }
 end
 
@@ -591,6 +631,8 @@ local function installPet()
     }
     _G.PET_HAPPINESS1, _G.PET_HAPPINESS2, _G.PET_HAPPINESS3 = "Unhappy", "Content", "Happy"
     _G.PET_DAMAGE_PERCENTAGE = "Pet is doing %d%% damage"
+    _G.PET_DIET_TEMPLATE, _G.PET_FOOD_DELIMIT = "Diet: %s", ", "
+    _G.GAINING_LOYALTY, _G.LOSING_LOYALTY = "Gaining loyalty", "Losing loyalty"
     _G.CAMERA_TRANSITION_TYPE_IMMEDIATE, _G.CAMERA_MODIFICATION_TYPE_DISCARD = 1, 1
 end
 

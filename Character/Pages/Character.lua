@@ -638,7 +638,7 @@ function CharacterPage.PaintFooter(page, sum, repairAt)
     if counts and was and sum.level > was then CharacterPage.Upgrade(foot) end
     local dura = sum.durability and string.format("%d%%", math.floor(sum.durability * 100 + 0.5))
     if dura and on then dura = C.Wrap(dura, C.Durability(sum.durability, repairAt)) end
-    page.foot.dura:SetText(dura and string.format(L["Durability %s"], dura) or "")
+    DUI.Motion.Roll(page.foot.dura, dura and string.format(L["Durability %s"], dura) or "")
     -- Ammo: the whole count (never cut), in the accent, and red when you're out.
     local ammo = sum.ammo and tostring(sum.ammo)
     if ammo and on then
@@ -647,7 +647,7 @@ function CharacterPage.PaintFooter(page, sum, repairAt)
     end
     local text = ammo and string.format(L["Ammo %s"], ammo) or ""
     if ammo and sum.ammoName then text = text .. " (" .. sum.ammoName .. ")" end   -- which ammo, if the game knows it yet
-    page.foot.ammo:SetText(text)
+    DUI.Motion.Roll(page.foot.ammo, text)   -- the count rolls as arrows are shot
 end
 
 -- The average went up: the number nudges and a light runs across it.
@@ -676,9 +676,20 @@ function CharacterPage.Refresh(page)
     DUI.AfterCombat(ns.Slots.Pin, "characterPin")
 end
 
-function CharacterPage.OnEvent(_, event, slot)
+function CharacterPage.OnEvent(_, event, slot, where)
     if event == "PLAYER_EQUIPMENT_CHANGED" then ns.Model.Dress(slot)
-    elseif event == "UNIT_MODEL_CHANGED" then ns.Model.SetUp() end
+    elseif event == "UNIT_MODEL_CHANGED" then ns.Model.SetUp()
+    elseif event == "ENCHANT_SPELL_COMPLETED" then CharacterPage.Enchanted(slot, where) end
+end
+
+-- ENCHANT_SPELL_COMPLETED: successful, and the enchanted item's ItemLocation. Gear
+-- you wear flashes, as the game's GearEnchantAnimation does for the same test.
+function CharacterPage.Enchanted(ok, where)
+    if ok ~= true or type(where) ~= "table" then return end
+    if not (type(where.IsValid) == "function" and where:IsValid() and type(where.IsEquipmentSlot) == "function"
+        and where:IsEquipmentSlot()) then return end
+    ns.Model.Swell()
+    ns.Slots.Flash(where:GetEquipmentSlot())
 end
 
 ns.Window.Register("character", CharacterPage)

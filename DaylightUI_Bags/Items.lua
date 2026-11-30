@@ -279,6 +279,17 @@ function Items.Cursor()
     if tryOn or (slotButton.dluiReadable and not selling) then ShowInspectCursor() end
 end
 
+-- The game's tooltip refreshes its owner every TOOLTIP_UPDATE_TIME (GameTooltip.lua
+-- GameTooltip_IsUpdateNeeded), and the slot's refresh puts the plain pointer back.
+-- So the pointer is set again only on the frame that refresh ran, when the
+-- tooltip's timer was just set back to the full period, not on every frame.
+-- A modifier pressed mid-hover (Ctrl to try on) sets it at once.
+local function refreshed(tip)
+    -- A tooltip without the game's timer refreshes its owner on every update.
+    local t = tip.updateTooltipTimer
+    return t == nil or t == (TOOLTIP_UPDATE_TIME or 0.2)
+end
+
 local function cursorOver(slotButton)
     -- Only the game's own bag button: an alt's saved item has no pointer of its own.
     if not slotButton.GetBagID then return end
@@ -286,7 +297,10 @@ local function cursorOver(slotButton)
     if not tooltipWatched and GameTooltip and GameTooltip.HookScript then
         tooltipWatched = true
         GameTooltip:HookScript("OnUpdate", function(tip)
-            if cursorSlot and tip:GetOwner() == cursorSlot then Items.Cursor() end
+            if cursorSlot and refreshed(tip) and tip:GetOwner() == cursorSlot then Items.Cursor() end
+        end)
+        DUI.RegisterEvent("MODIFIER_STATE_CHANGED", function()
+            if cursorSlot and GameTooltip:GetOwner() == cursorSlot then Items.Cursor() end
         end)
     end
     Items.Cursor()
@@ -509,6 +523,12 @@ function Items.Dress(btn)
     local cd = btn.Cooldown or btn.cooldown
     local countdown = type(cd) == "table" and cd.GetCountdownFontString and cd:GetCountdownFontString()
     if countdown then font(countdown, Items.COOLDOWN_SIZE) end
+    -- The client writes the numbers itself, from the formatter it's given. With its
+    -- own, an hour's cooldown (a sleeping bag, the Hearthstone) read "1h" until it
+    -- was over; Daylight UI's duration format goes by the time left, as the aura
+    -- icons' does.
+    local clock = Style.DurationFormatter()
+    if clock and type(cd) == "table" and cd.SetCountdownFormatter then DUI.SafeCall(cd.SetCountdownFormatter, cd, clock) end
     p.shade = btn:CreateTexture(nil, "ARTWORK", nil, 3)
     p.shade:SetTexture(Items.SHADE)
     p.shade:SetVertexColor(0, 0, 0, Items.SHADE_ALPHA)
@@ -594,7 +614,6 @@ function Items.Dress(btn)
     -- Looking at a new item clears its dot.
     -- Reaching for a slot mid-cleanup shows the real items first (Window.SortTouched).
     btn:HookScript("OnEnter", function(self)
-        Items.NoCompare(self)
         Items.Hover(self, true)
         cursorOver(self)
         -- Entered again through the secure use button over it (Items.UseOver):
@@ -633,23 +652,6 @@ function Items.Dress(btn)
     if ns.Stack then ns.Stack.Hook(btn) end
     Items.Place(btn)
     return p
-end
-
--- With compareItems off, a bag item's tooltip stands alone: the game's slot
--- has just shown the worn item beside it (its "always compare" setting), so
--- that goes, and the flag keeps the 0.2 s refresh from bringing it back until
--- the tooltip hides. Holding Shift still compares, as in the game.
-function Items.NoCompare(btn)
-    if ns.Setting("compareItems") ~= false then return end
-    local tip = _G.GameTooltip
-    if type(tip) ~= "table" or tip:GetOwner() ~= btn then return end
-    if type(GameTooltip_SuppressAutomaticCompareItem) == "function" then
-        GameTooltip_SuppressAutomaticCompareItem(tip)
-    end
-    if IsModifiedClick and IsModifiedClick("COMPAREITEMS") then return end
-    if type(GameTooltip_HideShoppingTooltips) == "function" and type(tip.shoppingTooltips) == "table" then
-        GameTooltip_HideShoppingTooltips(tip)
-    end
 end
 
 -- Scales the game's art to this slot's size, keeping the shape and position it
@@ -1252,15 +1254,93 @@ end
 -- Fills a slot from the game in the same order the game fills its own
 -- (ContainerFrameMixin:UpdateItems). Each call is guarded, so methods this
 -- client lacks are skipped.
+-- Slots holding an item whose picture hasn't arrived yet (button -> { id, left }).
+-- Seen in game on mail and on loot opened at once: the slot sat blank (hover
+-- still showed the item) until something moved it. The game is asked for the
+-- item, and ITEM_DATA_LOAD_RESULT fills the slot again (Items.Loaded). An item
+-- the client already knows gets no answer though, while its picture can still
+-- come a moment later, so a slot in view also checks again every ICON_RETRY
+-- seconds, ICON_TRIES times, and once more when its window opens.
+Items.ICON_RETRY = 0.5
+Items.ICON_TRIES = 20
+local iconWait = setmetatable({}, { __mode = "k" })
+local retryDue = false
+
+local function tooltipOwner()
+    return GameTooltip and GameTooltip:IsShown() and GameTooltip:GetOwner() or nil
+end
+
+function Items.Loaded(itemID)
+    if type(itemID) ~= "number" then return end
+    local due = {}
+    for btn, w in pairs(iconWait) do
+        if w.id == itemID then due[#due + 1] = btn end
+    end
+    for _, btn in ipairs(due) do
+        iconWait[btn] = nil
+        if btn:IsShown() then Items.Fill(btn, tooltipOwner()) end
+    end
+end
+
+-- Fills each waiting slot in view whose picture can now be read (or whose item
+-- changed); one in view that still has none uses up a try. Hidden ones wait for
+-- their window to open (Items.CheckIcons from its OnShow).
+local checkLater
+local function checkIcons(fromTimer)
+    if fromTimer then retryDue = false end
+    local due = {}
+    for btn in pairs(iconWait) do
+        if btn:IsVisible() then due[#due + 1] = btn end
+    end
+    local again = false
+    for _, btn in ipairs(due) do
+        local w = iconWait[btn]
+        local holder = btn:GetParent()
+        local info = w and holder and Items.InfoAt(holder:GetID(), btn:GetID())
+        if w and (not info or info.itemID ~= w.id or Items.IconOf(info) ~= nil) then
+            Items.Fill(btn, tooltipOwner())
+        elseif w then
+            w.left = w.left - 1
+            if w.left <= 0 then iconWait[btn] = nil else again = true end
+        end
+        if iconWait[btn] then again = true end
+    end
+    if again and not retryDue then
+        retryDue = true
+        C_Timer.After(Items.ICON_RETRY, checkLater)
+    end
+end
+checkLater = function() checkIcons(true) end
+function Items.CheckIcons() checkIcons(false) end
+
+local function waitForIcon(btn, info, shown)
+    local id = info and info.itemID
+    if shown ~= nil or type(id) ~= "number" or isSecret(id) then
+        iconWait[btn] = nil
+        return
+    end
+    local w = iconWait[btn]
+    if w and w.id == id then return end
+    iconWait[btn] = { id = id, left = Items.ICON_TRIES }
+    if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
+        DUI.SafeCall(C_Item.RequestLoadItemDataByID, id)
+    end
+    if not retryDue then
+        retryDue = true
+        C_Timer.After(Items.ICON_RETRY, checkLater)
+    end
+end
+
 function Items.Fill(btn, tooltipOwner)
     local holder = btn:GetParent()
     local bag, slot = holder and holder:GetID(), btn:GetID()
     local info = Items.InfoAt(bag, slot)
     local texture = info and info.iconFileID
     -- A slot can report an item with no icon yet (seen on a freshly looted pattern
-    -- in Forever) and still have none after the single wait below. Fall back to the
-    -- item's own icon, otherwise it stayed blank until the item moved.
+    -- in Forever). Fall back to the item's own icon; with none yet either, the
+    -- slot fills again once the item loads (waitForIcon).
     local shown = Items.IconOf(info)
+    if not ns.Saved.Is(bag) then waitForIcon(btn, info, shown) end
     local count = info and info.stackCount
     local locked = info and info.isLocked
     local quality = info and info.quality
