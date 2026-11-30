@@ -325,6 +325,10 @@ function DUI.SafeCall(fn, ...)
     return report(xpcall(fn, withStack, ...))
 end
 
+-- Retail (The War Within and later) rather than a classic-era client such as Forever.
+-- Retail names are one word, with "-Realm" for another realm; Forever's are first and last.
+DUI.IS_RETAIL = type(GetBuildInfo) == "function" and (select(4, GetBuildInfo()) or 0) >= 100000 or false
+
 -- frame:RegisterEvent / RegisterUnitEvent (method) for an event this client
 -- may not have, such as UNIT_HAPPINESS or COMBO_TARGET_CHANGED on retail.
 -- An event the client doesn't know is skipped quietly instead of reported.

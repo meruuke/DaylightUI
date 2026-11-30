@@ -761,6 +761,28 @@ T.test("send: one word in To says to write the full name, nothing is sent", func
     T.truthy(stub.Text(page.said):find("first and last", 1, true))
 end)
 
+T.test("send: on Retail one word goes out, and Name Realm becomes Name-Realm", function()
+    local ns = load({ letters = {} })
+    DaylightUI.IS_RETAIL = true
+    MW.Open()
+    frame(20)
+    local page = sendPage(ns)
+    page.to:SetText("beorn")
+    page.subject:SetText("Hi")
+    sendPress(ns, "Send")
+    settle()
+    T.eq(MW.Calls("SendMail")[1][1], "beorn")
+    T.falsy(stub.Text(page.said):find("first and last", 1, true))
+    T.eq(ns.Send.Recipient("Beorn Argent Dawn"), "Beorn-ArgentDawn")
+    T.eq(ns.Send.Recipient("Beorn - Azralon"), "Beorn-Azralon")
+    T.eq(ns.Send.Recipient("Beorn-Azralon"), "Beorn-Azralon")
+    T.truthy(ns.Send.ValidRecipient("Beorn-Azralon"))
+    T.falsy(ns.Send.ValidRecipient("-Azralon"))
+    T.falsy(ns.Send.ValidRecipient(""))
+    DaylightUI.IS_RETAIL = false
+    T.eq(ns.Send.Recipient("Ysella Brightwind"), "Ysella Brightwind", "Forever keeps first and last")
+end)
+
 T.test("send: cash on delivery needs an item and a price, then sends as COD", function()
     local ns = load({ money = 10000, letters = {} })
     MW.Open()

@@ -1,4 +1,5 @@
--- Send page: To (first AND last name, the client refuses a single word), with recent
+-- Send page: To (first AND last name on Forever, the client refuses a single word; one
+-- word or Name-Realm on Retail, see Send.Recipient), with recent
 -- names, the player's own characters and the client's suggestions as chips that filter
 -- while typing (Tab takes the first). Then subject, a multi-line letter, item tiles (up
 -- to the game's 12; the empty one after them takes the next item dropped or clicked
@@ -47,8 +48,28 @@ function Send.SaveOwnName()
     if type(UnitFullName) ~= "function" then return end
     local first, last = UnitFullName("player")
     if type(first) ~= "string" or DUI.IsSecret(first) then return end
-    local full = (type(last) == "string" and last ~= "") and (first .. " " .. last) or first
+    -- On Retail the second value is the realm, and alts are listed only from this
+    -- realm (Send.Alts), so the bare name is what mail needs.
+    local full = (not DUI.IS_RETAIL and type(last) == "string" and last ~= "") and (first .. " " .. last) or first
     DUI.DB.Character().mailName = full
+end
+
+-- What To means to the client. Forever: "First Last" as typed. Retail: "Name" or
+-- "Name-Realm"; "Name Realm" (or a saved "Name Realm" from before) becomes
+-- "Name-Realm", and spaces inside the realm go, as the client writes realms.
+function Send.Recipient(text)
+    local to = trim(text)
+    if not DUI.IS_RETAIL then return to end
+    local name, realm = to:match("^([^%s%-]+)%s*%-%s*(.+)$")
+    if not name then name, realm = to:match("^(%S+)%s+(.+)$") end
+    if name then return name .. "-" .. realm:gsub("%s+", "") end
+    return to
+end
+
+-- Is To a name the client can take?
+function Send.ValidRecipient(to)
+    if DUI.IS_RETAIL then return to:find("^[^%s%-]+$") or to:find("^[^%s%-]+%-%S+$") end
+    return to:find("%S+%s+%S+")
 end
 
 function Send.Recent()
@@ -195,8 +216,9 @@ end
 function Send.Send()
     local page = Send.page
     if not page or S.sending then return end
-    local to = trim(page.to:GetText())
-    if not to:find("%S+%s+%S+") then
+    local to = Send.Recipient(page.to:GetText())
+    if not Send.ValidRecipient(to) then
+        if DUI.IS_RETAIL then return Send.Say(L["Write the name, or Name-Realm for another realm."], "WARN") end
         return Send.Say(L["Write the full name: first and last."], "WARN")
     end
     local amount = copper(page)
@@ -368,7 +390,7 @@ function Send.Build(page)
     local y = 14
     label(page, ns.Game("MAIL_TO_LABEL", L["To"]), y)
     page.chips = {}
-    page.to = box(page, y, { hint = L["First and last name"],
+    page.to = box(page, y, { hint = DUI.IS_RETAIL and L["Name or Name-Realm"] or L["First and last name"],
         onChange = function(_, user) if user then Send.Chips(page) end end })
     -- Tab takes the first matching name, then moves on to the subject.
     page.to:SetScript("OnTabPressed", function(self)

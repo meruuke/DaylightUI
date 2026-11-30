@@ -24,7 +24,7 @@ TD.STEP = 600   -- grid spacing between tiles, both axes
 -- groups: class, spec and hero nodes are told apart by what they cost
 -- (GetNodeCost against GetTreeCurrencyInfo, class first, spec second) and
 -- hero nodes by subTreeID. Forever reports 16001 and keeps its own path.
-TD.RETAIL = (select(4, GetBuildInfo()) or 0) >= 100000
+TD.RETAIL = DUI.IS_RETAIL
 
 local function call(fn, ...)
     if type(fn) ~= "function" then return nil end
