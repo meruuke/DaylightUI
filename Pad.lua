@@ -1171,7 +1171,22 @@ local function settle()
         nav:SetTargetButtonForFrame(f, aim)
     else
         local b = nav.GetCurrentButton and nav:GetCurrentButton()
-        if b and not b:IsVisible() then nav:SelectTopLeftButton() end
+        if b and not b:IsVisible() then
+            -- A window can name a better stop than its top left: in the options
+            -- window that is the page list, and landing on its first entry
+            -- shows the Home page (a setting that redraws its rows sent the
+            -- player there).
+            local back, up = nil, b
+            while type(up) == "table" and not back do
+                if type(up.padFallback) == "function" then back = up.padFallback() end
+                up = up.GetParent and up:GetParent() or nil
+            end
+            if type(back) == "table" and back:IsVisible() then
+                nav:SetTargetButtonForFrame(f, back)
+            else
+                nav:SelectTopLeftButton()
+            end
+        end
     end
 end
 
@@ -1295,15 +1310,21 @@ local function handBack()
     if not m or combatActive() then return end
     -- The world map, a game window, would keep the D-pad through the fight. Only
     -- the map: the game's pop-ups would lose where focus returns to, and loot
-    -- rolls showing at a pull need the D-pad.
+    -- rolls showing at a pull need the D-pad. And only while another shown
+    -- window stays listed: emptying the list from addon code hands the bindings
+    -- back to core and the game's own calls (SetPreferredGamepadInteractTarget,
+    -- and RunBinding and DescendStop as the map closes later) are refused. A
+    -- lone map keeps the D-pad, as with the game's own UI.
     local map, list = _G.WorldMapFrame, m.shownFrames
     if type(map) == "table" and type(list) == "table" and not followed[map] and not forgetting[map] and not told[map] then
+        local listed, other = false, false
         for _, f in ipairs(list) do
-            if f == map then
-                m:FrameHidden(map)
-                if map:IsShown() then relist[#relist + 1] = map end
-                break
-            end
+            if f == map then listed = true
+            elseif type(f) == "table" and f.IsShown and f:IsShown() and not told[f] then other = true end
+        end
+        if listed and other then
+            m:FrameHidden(map)
+            if map:IsShown() then relist[#relist + 1] = map end
         end
     end
     for frame in pairs(told) do
@@ -1376,7 +1397,9 @@ end)
 -- pad also stopped working until a reload. So a whisper goes to the Daylight
 -- chat's card (DUI.ChatWhisper, when the Chat module can show one) or is typed in
 -- Daylight UI's own box and sent from there, and a link goes into a box that's
--- already open or straight to the channel picked.
+-- already open or straight to the channel picked. A mouse click on a Whisper
+-- control is the game's own instead: it lands on the game's player link laid
+-- over the control (Pad.WhisperOver), and the game opens its chat box itself.
 
 local function locked()
     local C = C_ChatInfo
@@ -1387,19 +1410,114 @@ local function locked()
     return false
 end
 
+-- A friend added by character name sits in the Battle.net list, but a Battle.net
+-- whisper to them goes nowhere. The game's own SendBNetTell asks the client for the
+-- character to whisper instead, and so does Daylight UI.
+function Pad.WhisperTarget(who)
+    local B = C_BattleNet
+    if type(who) ~= "table" or not who.bn or type(B) ~= "table" or type(B.GetDefaultTitleWhisperTarget) ~= "function" then
+        return who
+    end
+    local target = B.GetDefaultTitleWhisperTarget(who.bn)
+    if type(target) == "string" and not DUI.IsSecret(target) and target ~= "" then
+        return { name = target }
+    end
+    return who
+end
+
+-- A Battle.net whisper. BNSendWhisper is only the game's deprecation fallback,
+-- there only while its loadDeprecationFallbacks setting is on, so the current
+-- call is used when the old one is missing.
+function Pad.SendBNet(id, text)
+    if type(BNSendWhisper) == "function" then BNSendWhisper(id, text) return true end
+    local B = C_BattleNet
+    if type(B) == "table" and type(B.SendWhisper) == "function" then B.SendWhisper(id, text) return true end
+    return false
+end
+
 -- who = { name = "Name-Realm" } or a Battle.net friend { bn = bnetAccountID,
 -- name = their account name }.
 function Pad.Whisper(who)
     if type(who) ~= "table" or type(who.name) ~= "string" or who.name == "" then return end
+    who = Pad.WhisperTarget(who)
     if not Pad.On() and type(DUI.ChatWhisper) == "function" and DUI.ChatWhisper(who) then return end
+    -- Up/Down walk the lines you sent, as in the chat box (the Chat module's recall).
+    local recall = type(DUI.ChatRecall) == "table" and DUI.ChatRecall or nil
     DUI.Widgets.Prompt(string.format(L["Whisper %s"], who.name), "", function(text)
         if locked() then return end
         if who.bn then
-            if type(BNSendWhisper) == "function" then BNSendWhisper(who.bn, text) end
+            Pad.SendBNet(who.bn, text)
         else
             C_ChatInfo.SendChatMessage(text, "WHISPER", nil, who.name)
         end
-    end)
+        if recall then DUI.SafeCall(recall.Keep, text) end
+    end, { onKey = recall and recall.Key })
+end
+
+-- The game's own link for a person, shown as `text`: a Battle.net friend's
+-- (account name and id) or a character's. nil when there's no name.
+function Pad.WhisperLink(who, text)
+    if type(who) ~= "table" or type(who.name) ~= "string" or who.name == "" then return nil end
+    if who.bn then
+        if type(GetBNPlayerLink) ~= "function" then return nil end
+        return GetBNPlayerLink(who.name, text, who.bn)
+    end
+    if type(GetPlayerLink) ~= "function" then return nil end
+    return GetPlayerLink(who.name, text)
+end
+
+-- A mouse click on a Whisper control lands on the game's own player link, laid
+-- unseen over the whole control on a frame made from the game's
+-- InlineHyperlinkFrameTemplate. That template's click is the game's code, which
+-- opens the game's chat box set to whisper that person, as a name clicked in
+-- chat does. None of Daylight UI's code runs inside the click, so the box stays
+-- clean (see above). On a controller the D-pad can't press a link: the overlay
+-- hides and the control's own click runs Pad.Whisper. who = nil hides it too.
+-- after(): runs once the game has handled the click (a menu closing).
+local function fillOver(o, host)
+    local w, h = host:GetWidth(), host:GetHeight()
+    w = type(w) == "number" and math.max(1, math.floor(w)) or 1
+    h = type(h) == "number" and math.max(1, math.floor(h)) or 1
+    -- A link's click area is its text, so its text is a clear picture the size of the control.
+    o.text:SetText(Pad.WhisperLink(o.who, "|TInterface\\Buttons\\WHITE8X8:" .. h .. ":" .. w .. "|t") or "")
+end
+
+function Pad.WhisperOver(host, who, after)
+    if type(host) ~= "table" then return end
+    local o = host.whisperOver
+    if type(who) ~= "table" or Pad.On() or not Pad.WhisperLink(who, "") then
+        if o then o.who = nil; o:Hide() end
+        return
+    end
+    if not o then
+        o = CreateFrame("Frame", nil, host, "InlineHyperlinkFrameTemplate")
+        o:EnableMouse(false) -- the link takes the click; the wheel and the rest reach the control
+        o:SetAlpha(0)        -- the control is what shows
+        o:SetAllPoints(host)
+        o:SetFrameLevel(host:GetFrameLevel() + 3)
+        o.text = DUI.Style.Text(o, DUI.Style.SIZE.body, "CENTER")
+        o.text:SetAllPoints(o)
+        o.text.english = true -- a name and a clear picture, nothing to translate
+        -- Hovering the link is hovering the control: its own light, no link tooltip.
+        o:SetScript("OnHyperlinkEnter", function()
+            local fn = host:GetScript("OnEnter")
+            if fn then DUI.SafeCall(fn, host) end
+        end)
+        o:SetScript("OnHyperlinkLeave", function()
+            local fn = host:GetScript("OnLeave")
+            if fn then DUI.SafeCall(fn, host) end
+        end)
+        -- After the game's own click.
+        o:HookScript("OnHyperlinkClick", function()
+            DUI.Sound.Play("click")
+            if type(o.after) == "function" then DUI.SafeCall(o.after) end
+        end)
+        host:HookScript("OnSizeChanged", function() if o.who then fillOver(o, host) end end)
+        host.whisperOver = o
+    end
+    o.who, o.after = who, after
+    fillOver(o, host)
+    o:Show()
 end
 
 -- The channels a link can go to right now, in the game's own words.
@@ -1418,13 +1536,44 @@ local function channels()
 end
 Pad.Channels = channels
 
+-- A link into the open chat box (or whatever the game's insert puts it in: the
+-- macro text, the search it fills). Returns true when something took it.
+-- The game's insert also gives the box the keyboard back (SetFocus). With the
+-- controller UI on, going to another window takes it away, and getting it back
+-- puts the chat on the controller's window list from inside this call: under
+-- Daylight UI's taint, so sending or cancelling then had the game refuse
+-- SetPreferredGamepadInteractTarget. A box that lost the keyboard just gets the
+-- link; the player's own way back into it (the D-pad, a click, Enter) focuses it.
+-- The boxes the game's insert serves before the chat (Mainline
+-- ChatFrameUtilOverrides.lua), each only while it has the keyboard.
+local function focused(box)
+    return type(box) == "table" and type(box.HasFocus) == "function" and box:HasFocus() == true
+end
+local function gameBoxFocused()
+    local P, C = _G.ProfessionsFrame, _G.CommunitiesFrame
+    local search = type(P) == "table" and type(P.CraftingPage) == "table" and type(P.CraftingPage.RecipeList) == "table"
+        and P.CraftingPage.RecipeList.SearchBox
+    return focused(_G.MacroFrameText) or focused(search) or (type(C) == "table" and focused(C.ChatEditBox))
+end
+
+function DUI.InsertLink(link)
+    if type(link) ~= "string" or link == "" then return false end
+    local U = type(ChatFrameUtil) == "table" and ChatFrameUtil or nil
+    local box = U and type(U.GetActiveWindow) == "function" and U.GetActiveWindow()
+    if type(box) == "table" and type(box.Insert) == "function" and not focused(box) and not gameBoxFocused() then
+        box:Insert(link)
+        return true
+    end
+    local insert = (U and U.InsertLink) or ChatEdit_InsertLink
+    if type(insert) ~= "function" then return false end
+    return insert(link) == true
+end
+
 -- Puts a link in the open chat box; with none open, a channel is picked from a
 -- menu beside owner (at the mouse without one).
 function Pad.Share(link, owner)
     if type(link) ~= "string" or link == "" then return end
-    local U = type(ChatFrameUtil) == "table" and ChatFrameUtil or nil
-    local insert = U and U.InsertLink or ChatEdit_InsertLink
-    if type(insert) == "function" and insert(link) then return end
+    if DUI.InsertLink(link) then return end
     local keys, values = channels()
     DUI.Widgets.OpenMenu(owner or UIParent, keys, values, nil, function(chatType)
         if locked() then return end

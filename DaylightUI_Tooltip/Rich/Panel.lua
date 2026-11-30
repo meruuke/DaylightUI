@@ -466,6 +466,18 @@ function Panel.Begin(p, kind, light, fade)
     p.chrome = false
 end
 
+-- The client draws a unit's face only once its model is loaded (a corpse's
+-- often isn't yet when the card is built) and says so with
+-- UNIT_PORTRAIT_UPDATE or PORTRAITS_UPDATED, as the game's unit frames redraw
+-- on both. A shown card's face is drawn again then.
+function Panel.RedrawPortrait(p)
+    if not (p and p:IsShown() and p.tip and p.tip:IsShown()) then return end
+    local head = p.items[1]
+    local unit = head and head.kind == "header" and head.spec and head.spec.portrait
+    if not (unit and head.icon) or isSecret(unit) or UnitExists(unit) ~= true then return end
+    DUI.SafeCall(SetPortraitTexture, head.icon.art, unit, true)
+end
+
 -- spec: icon (file or id) or portrait (a unit: its face), iconSize, iconCoords ({ l, r, t, b }, else the
 -- square crop), iconTile ({ lo, hi }: a gradient tile behind it), iconInset
 -- (the art this far inside the tile), iconEdge ({ r, g, b }: an outline and glow),
@@ -753,7 +765,9 @@ end
 
 local function alignTags(p)
     for _, spot in ipairs(p.tagSpots) do alignTag(p, spot) end
-    p.tagsAt = { p:GetLeft(), p:GetTop() }
+    local at = p.tagsAt or {}
+    at[1], at[2] = p:GetLeft(), p:GetTop()
+    p.tagsAt = at
 end
 
 -- The card moves with its tooltip (with the cursor, a padding that grows it
@@ -1315,11 +1329,21 @@ function Panel.FadeBody(p)
     M.AlphaTo(p.body, 1, M.FAST)
 end
 
+-- The padding a fitted card gave the tooltip goes back: right and bottom to
+-- 0, left and top as the game set them.
+local function unpad(p)
+    if not (p.fitTried or p.padded) then return end
+    local tip = p.tip
+    local _, _, l, t = tip:GetPadding()
+    tip:SetPadding(0, 0, tonumber(l) or 0, tonumber(t) or 0)
+end
+
 -- Only the frame (a secret line): no pieces, sized by the game.
 function Panel.Chrome(p)
     Panel.Begin(p, p.kind, p.lightPair, p.lightFade)
     p.chrome = true
-    p.wantW, p.wantH, p.padded = nil, nil, nil
+    unpad(p)
+    p.wantW, p.wantH, p.padded, p.fitTried = nil, nil, nil, nil
     if p.pinned then Panel.Stretch(p, p.tip) end
     Panel.Cut(p)
     Panel.PaintLight(p)
@@ -1347,7 +1371,9 @@ function Panel.Fit(p)
     local r, b, l, t = tip:GetPadding()
     r, b, l, t = tonumber(r) or 0, tonumber(b) or 0, tonumber(l) or 0, tonumber(t) or 0
     if math.abs(dw) < 0.5 and math.abs(dh) < 0.5 then
-        p.padded = { r, b }
+        -- Every frame while it shows: the same table, no garbage.
+        local kept = p.padded
+        if kept then kept[1], kept[2] = r, b else p.padded = { r, b } end
         return true
     end
     -- Tried once already this fill and it didn't move: the client won't take
@@ -1470,11 +1496,7 @@ function Panel.Release(p)
     if not p then return end
     Panel.Unmute(p)
     -- p.padded stays: a show in the same frame puts it back (Panel.KeepSize).
-    if p.fitTried or p.padded then
-        local tip = p.tip
-        local _, _, l, t = tip:GetPadding()
-        tip:SetPadding(0, 0, tonumber(l) or 0, tonumber(t) or 0)
-    end
+    unpad(p)
     p.wantW, p.wantH, p.fitTried = nil, nil, nil
     -- Lent to the tooltip's fading ghost: it hides the card as it hands it back.
     if not ns.TipGhost.Holds(p) then p:Hide() end

@@ -25,6 +25,9 @@ Win.MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 Win.COMPACT = 36   -- compact header height, title row only (bags)
 Win.CLOSE_X = -9
 Win.TITLE_Y = -12
+-- Room between the header tabs' row (a picked tab's underline is its bottom edge)
+-- and anything placed right under it.
+Win.UNDER_TABS_GAP = 3
 
 -- Compact headers center the close button on the title. Full headers put it
 -- a bit lower, between the title and sub line.
@@ -226,6 +229,11 @@ function Win.PickTab(f, id)
     if not f.tabs then return end
     local was = f.tab
     f.tab = id
+    -- The picked tab may have moved since its pick (dragged to another spot, refit
+    -- to a wider font): note where it is now, so the line travels from there.
+    for _, b in ipairs(f.tabs) do
+        if b.id == was and was ~= id then b.Pick(true) end
+    end
     for _, b in ipairs(f.tabs) do b.Pick(b.id == id, was ~= nil) end
 end
 
@@ -256,7 +264,7 @@ function Win.Tabs(f, tabs, onPick, opts)
         b.id = t.id
         b:SetPoint("RIGHT", right, "LEFT", -Win.TAB_GAP, 0)
         b:SetScript("OnClick", function()
-            if f.tab == b.id or Win.TabDropped(f) then return end
+            if f.tab == b.id or b.off or Win.TabDropped(f) then return end
             Win.PickTab(f, b.id)
             if f.onTab then f.onTab(b.id) end
         end)
@@ -453,7 +461,8 @@ function Win.New(spec)
     f.host:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
     f.pages, f.defs = {}, {}
     f.room = true   -- other windows slide aside for it (Win.Room)
-    f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -116)
+    -- Inside the play area (General > Size), like every default spot.
+    f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", DUI.Movers.AreaX("TOPLEFT", 16), -116)
     return f
 end
 
@@ -764,9 +773,11 @@ end
 function Win.SetTitle(f, title, color, sub)
     -- A player's name can be secret in combat, so no truth test here.
     if type(title) == "nil" then title = "" end
-    f.title:SetText(title)
+    -- New words lift through (another NPC, someone else inspected); a secret one
+    -- is written at once (Motion.Swap never compares it).
+    DUI.Motion.Swap(f.title, title)
     if color then f.title:SetTextColor(color[1], color[2], color[3]) else Style.InkText(f.title, "VALUE") end
-    if f.sub then f.sub:SetText(sub or "") end
+    if f.sub then DUI.Motion.Swap(f.sub, sub) end
 end
 
 -- Show a unit's portrait. If the unit doesn't exist (a quest from a board or

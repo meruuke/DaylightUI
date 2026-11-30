@@ -638,6 +638,26 @@ T.test("npc: hand-in: choices the log promised that come long after the page sti
     T.eq(N.Buttons()[1].text, "Choose a reward", "back to the normal page")
 end)
 
+-- A page with none of the log's choices: the client may still be waiting on those
+-- items, and nothing on the page names them. The log does, so the window asks the
+-- game to load each and re-reads the page when one lands.
+T.test("npc: hand-in: a page missing the log's choices asks the game for the log's items", function()
+    local N = load()
+    local q = NW.Candles({ log = { choices = 2, items = { 5405, 6058 } } })
+    local late = q.choices
+    q.choices = {}
+    NW.Quest("COMPLETE", q)
+    frame()
+    local asked = {}
+    for _, c in ipairs(NW.Calls("ContinueOnItemLoad")) do asked[#asked + 1] = c[1] end
+    table.sort(asked)
+    T.deq(asked, { 5405, 6058 }, "both of the log's choice items asked for")
+    q.choices = late
+    NW.LoadItem(5405)
+    frame()
+    T.eq(#N.tiles, #late, "the page re-read when one landed")
+end)
+
 -- Seen in game: the server's page came without the choices the log has, and
 -- they never came (asking again with CompleteQuest brought nothing). Only
 -- talking to the NPC again does, so after a moment the page says so and the
@@ -2614,4 +2634,24 @@ T.test("npc talk game: an auto-accepted quest plays the game's sound as it close
     frame(3)
     T.eq(played, 1)
     _G.PlayAutoAcceptQuestSound = nil
+end)
+
+-- QuestFrame_OnHide also takes the quest's tracker pop-up away (RemoveAutoQuestPopUp):
+-- the game's own window never closes behind Daylight UI's, so this one does it.
+T.test("npc talk game: an auto-accepted quest's tracker pop-up goes once its page closes", function()
+    local N = load()
+    local removed = {}
+    _G.RemoveAutoQuestPopUp = function(id) removed[#removed + 1] = id end
+    NW.Quest("DETAIL", NW.Candles({ auto = true }))
+    frame(); settle()
+    local id = GetQuestID()
+    talkButton(N, OKAY or DaylightUI.L["Okay"]):Click()
+    frame(3)
+    T.deq(removed, { id })
+    removed = {}
+    NW.Quest("DETAIL", NW.Candles())
+    frame(); settle()
+    N.Close()
+    T.deq(removed, {}, "a plain quest has no pop-up to take")
+    _G.RemoveAutoQuestPopUp = nil
 end)

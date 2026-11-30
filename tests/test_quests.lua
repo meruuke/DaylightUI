@@ -58,6 +58,55 @@ T.test("quests: with Kaliel's Tracker loaded ours stays off", function()
     T.eq(ObjectiveTrackerManager.AddContainer, QW.originals.AddContainer, "the game's tracker left alone")
 end)
 
+-- The profile's `tracker` switch saved off, the way a player leaves it.
+local function savedOff()
+    load()
+    local saved = _G.DaylightUIDB
+    local p = saved.profileData[DaylightUI.DB.ActiveName()]
+    p.modules = p.modules or {}
+    p.modules.Quests = p.modules.Quests or {}
+    p.modules.Quests.tracker = false
+    return saved
+end
+
+T.test("quests: the tracker switched off leaves the game's tracker alone", function()
+    local saved = savedOff()
+    local _, ns = load(nil, { before = function() _G.DaylightUIDB = saved end })
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    T.falsy(ns.Blizzard.starved, "the game's tracker starts")
+    T.eq(ObjectiveTrackerManager.AddContainer, QW.originals.AddContainer, "its setup left alone")
+    T.falsy(DaylightUI.questsOwnTracker, "the info panel places the game's tracker")
+    T.falsy(_G.DaylightUIQuestTracker and DaylightUIQuestTracker:IsShown(), "ours not built")
+    stub.FireEvent("PLAYER_ENTERING_WORLD")
+    T.eq(ObjectiveTrackerFrame:GetAlpha(), 1, "the game's tracker stays visible")
+end)
+
+-- Questie loads after this addon: its tracker is the one the switch picked,
+-- so the game's still steps aside before it starts.
+T.test("quests: the tracker switched off, Questie loading later still stops the game's", function()
+    local saved = savedOff()
+    local _, ns = load(nil, { before = function() _G.DaylightUIDB = saved end })
+    T.falsy(ns.Blizzard.starved)
+    stub.loadedAddOns.Questie = true
+    stub.FireEvent("ADDON_LOADED", "Questie")
+    T.eq(ns.Blizzard.starved, true, "Questie's tracker replaces the game's")
+    stub.loadedAddOns.Questie = nil
+end)
+
+T.test("quests: the tracker switch shows without Questie", function()
+    load()
+    local item
+    for _, page in ipairs(DaylightUI:GetModule("Quests").options.pages) do
+        for _, g in ipairs(page.groups or {}) do
+            for _, it in ipairs(g.items or {}) do
+                if it.key == "tracker" then item = it end
+            end
+        end
+    end
+    T.truthy(item, "the switch exists")
+    T.falsy(type(item.hidden) == "function" and item.hidden(function() end), "shown without Questie")
+end)
+
 local function snap(spec)
     local _, ns = load(spec)
     return ns.Data.Snapshot(), ns
@@ -244,11 +293,11 @@ local STEW = QW.quest(1, "Westfall Stew", { objs = {
 
 T.test("quests layout: header, zone, quest at the anatomy board's sizes", function()
     local b = lay({ quests = { STEW } })
-    T.eq(b[1].key, "section:quests"); T.eq(b[1].y, 0); T.eq(b[1].h, 26)       -- 15 + 3 + 2 + 6
+    T.eq(b[1].key, "section:quests"); T.eq(b[1].y, 0); T.eq(b[1].h, 28)       -- 2 + 15 + 3 + 2 + 6
     T.eq(b[1].count, "1/25")
-    T.eq(b[2].key, "zone:Westfall"); T.eq(b[2].y, 26); T.eq(b[2].h, 18)        -- 2 + 13 + 3
+    T.eq(b[2].key, "zone:Westfall"); T.eq(b[2].y, 28); T.eq(b[2].h, 18)        -- 2 + 13 + 3
     local q = b[3]
-    T.eq(q.key, "quest:1"); T.eq(q.y, 44)
+    T.eq(q.key, "quest:1"); T.eq(q.y, 46)
     T.eq(q.lines[1].kind, "title"); T.eq(q.lines[1].h, 15)
     T.eq(q.lines[2].key, "obj:1"); T.eq(q.lines[2].y, 16); T.eq(q.lines[2].h, 14)
     T.eq(q.lines[3].y, 31)
@@ -1117,6 +1166,30 @@ T.test("quests tracker: a spot moved by hand just under the panel stays after a 
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
+-- A player's report: snapping the tracker back onto the panel's bottom edge
+-- never made it follow the meter again, and any other spot overlapped it.
+-- Dropped flush on that edge (the magnet's snap), it hangs from the anchor again.
+T.test("quests tracker: dropped flush on the panel's bottom edge, it hangs under the panel again", function()
+    load({ quests = {} }, { login = false, infopanel = true, before = QW.panelWorld })
+    local P = stub.infopanel.Panel
+    function P.panel:GetRight() return 1900 end
+    function P.panel:GetBottom() return 700 end
+    stub.FireEvent("PLAYER_LOGIN")
+    stub.RunTimers()
+    local h = DaylightUIQuestTracker
+    local Movers = DaylightUI.Movers
+    h.__center = { 1900 - h:GetWidth() / 2, 700 - h:GetHeight() / 2 }
+    Movers.Save("quests.tracker", true)
+    h.__center = nil
+    T.truthy(DaylightUI.DB.Positions()["quests.tracker"], "saved where it was dropped")
+    stub.FireEvent("PLAYER_ENTERING_WORLD")
+    stub.RunTimers()
+    T.isnil(DaylightUI.DB.Positions()["quests.tracker"], "flush on the panel: the panel's spot again")
+    local point, rel = h:GetPoint(1)
+    T.eq(point, "TOPRIGHT"); T.eq(rel, DaylightUITrackerAnchor, "hangs from the anchor, so it follows the meter")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
 local function spyMotion()
     local M, seen = DaylightUI.Motion, {}
     for _, name in ipairs({ "Bump", "Pop", "Flash" }) do
@@ -1191,14 +1264,43 @@ T.test("quests tracker: a quest event that changes nothing shown paints nothing;
     ns.Rows.Paint, ns.Data.Snapshot = orig, snap
 end)
 
-T.test("quests effects: a count going up bumps that number only", function()
+T.test("quests effects: a count going up rolls and bumps that number only", function()
     local Tr, ns, settle = tracker({ quests = { STEW, QW.quest(2, "B", { objs = { { text = "1/5 Y", have = 1, need = 5 } } }) } })
     local seen = spyMotion()
     QW.state.quests[1].objs[2] = { text = "4/6 Goretusk Snout", have = 4, need = 6 }
     stub.FireEvent("QUEST_LOG_UPDATE"); stub.RunTimers()
     local count2 = Tr.frames["quest:1"].lines["obj:2"].count
-    T.eq(count(seen, "Bump", count2), 1)
+    local roll = count2.__duiRoll
+    T.truthy(roll and roll.holder:IsShown(), "the count rolls")
+    T.eq(count(seen, "Bump", roll.holder), 1, "the rolled number bumps")
     T.eq(#seen, 1, "nothing else moved")
+end)
+
+T.test("quests effects: objective count rolls in a fight and nothing moves", function()
+    local Tr, ns, settle = tracker({ quests = { STEW } })
+    settle()
+    local f = Tr.frames["quest:1"]
+    local points = {}
+    for key, l in pairs(f.lines) do if l.label then points[key] = { l.label:GetPoint(1) } end end
+    local fpoint = { f:GetPoint(1) }
+    stub.EnterCombat()
+    QW.state.quests[1].objs[2] = { text = "4/6 Goretusk Snout", have = 4, need = 6 }
+    stub.FireEvent("QUEST_LOG_UPDATE"); stub.RunTimers()
+    local c = f.lines["obj:2"].count
+    T.eq(c:GetText(), "4/6", "the count is written at once")
+    T.truthy(c.__duiRoll and c.__duiRoll.holder:IsShown(), "and rolls, in a fight too")
+    local function same(a, b, why)
+        for i = 1, 5 do T.truthy(a[i] == b[i], why .. " (" .. i .. "): " .. tostring(a[i]) .. " vs " .. tostring(b[i])) end
+    end
+    same({ f:GetPoint(1) }, fpoint, "the quest's block stays where it was")
+    for key, l in pairs(f.lines) do
+        if l.label then same({ l.label:GetPoint(1) }, points[key], "line " .. key .. " stays put") end
+    end
+    for _ = 1, 30 do stub.RunOnUpdate(DaylightUI.Motion.Driver(), 1 / 30) end
+    T.eq(c:GetAlpha(), 1, "the count's own text is back after the roll")
+    T.falsy(c.__duiRoll.holder:IsShown())
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    stub.LeaveCombat()
 end)
 
 T.test("quests effects: an objective done gets the sheen and the tick", function()
@@ -1991,6 +2093,45 @@ T.test("quests clicks: Link in chat puts the link in the open chat box, else say
     _G.ChatFrameUtil, _G.GetQuestLink, _G.ChatFrame_OpenChat = nil, nil, nil
 end)
 
+-- A controller player's report: chat opened, then over to the quest log to link a
+-- quest, and Enter (or Escape) got "the game blocked
+-- SetPreferredGamepadInteractTarget() (DaylightUI_Quests)". Moving to the log
+-- had cleared the box's focus; the game's InsertLink gave it back from inside
+-- Daylight UI's click, so the chat's controller focus was taken under its taint.
+T.test("quests clicks: a link into a chat box the controller left never takes the box's focus", function()
+    local Tr, ns = tracker({ quests = { STEW } })
+    local q = Tr.shown[3].quest
+    _G.GetQuestLink = function(id) return "|Hquest:" .. id .. "|h[Q" .. id .. "]|h" end
+    _G.InputUtil = { IsGamepadUIEnabled = function() return true end }
+    local chat = stub.GameChat()
+    chat.Open()
+    chat.box:SetText("Just completed ")
+    chat.Away()
+    ns.Clicks.Do("link", q)
+    T.eq(chat.box:GetText(), "Just completed |Hquest:1|h[Q1]|h", "the link went in after the text")
+    chat.Open()      -- the player back in the box (the D-pad, a click or Enter)
+    chat.Enter()
+    T.deq(chat.blocked, {}, "nothing refused after sending")
+    -- Shift-click on a row, then Escape.
+    chat.Open(); chat.Away()
+    _G.IsModifiedClick = function(k) return k == "CHATLINK" end
+    click(Tr, "quest:1")
+    _G.IsModifiedClick = function() return false end
+    T.eq(chat.box:GetText(), "|Hquest:1|h[Q1]|h")
+    chat.Open()
+    chat.Enter()
+    T.deq(chat.blocked, {}, "nothing refused after a Shift-click either")
+    -- Still in the box (a mouse player): linked the same way.
+    chat.Open()
+    ns.Clicks.Do("link", q)
+    T.eq(chat.box:GetText(), "|Hquest:1|h[Q1]|h")
+    T.truthy(chat.box:HasFocus(), "the box keeps the keyboard")
+    chat.Enter()
+    T.deq(chat.blocked, {})
+    chat.done()
+    _G.InputUtil, _G.GetQuestLink = nil, nil
+end)
+
 T.test("quests clicks: Quest details opens our own card, never the game's popup", function()
     local Tr, ns = tracker({ quests = { QW.quest(1, "Westfall Stew", { text = "Salma needs stew.", xp = 450, choices = 2,
         objs = { { text = "Okra: 2/3", have = 2, need = 3 } },
@@ -2138,6 +2279,57 @@ T.test("quests clicks: a hovered quest wears the list row wash, eased in and out
     a:GetScript("OnLeave")(a)
     settle()
     T.falsy(a.hi:IsShown(), "gone with the mouse")
+end)
+
+T.test("quests clicks: the hover wash is flush at the sides and ends above the next title, with the same air under any last line", function()
+    -- Text measured as the client does (7 px a letter, wrapped to the width it is given), so a
+    -- wrapped description really is taller than a counted objective.
+    stub.measure = function(fs, unbounded)
+        local text = (fs.__text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        local w, set = #text * 7, fs:GetWidth() or 0
+        if unbounded then return w, 14 end
+        local lines = set > 0 and math.max(1, math.ceil(w / set)) or 1
+        return (set > 0 and math.min(w, set) or w), lines * 14
+    end
+    local WRAPPED = QW.quest(2, "Bandanas", { objs = { { text = string.rep("Bring the bandanas to the foreman ", 6) } } })
+    local THIRD = QW.quest(3, "Third", { objs = { { text = "1/1 Thing", have = 1, need = 1 } } })
+    local Tr = tracker({ quests = { STEW, WRAPPED, THIRD } })
+    -- Where a row's parts are, counted down from the top of the list.
+    local function topOf(f) local _, _, _, _, y = f:GetPoint(1); return -y end
+    local function washTop(f) local _, _, _, _, y = f.hi:GetPoint(1); return topOf(f) - y end
+    local function washBottom(f)
+        local _, _, p, _, y = f.hi:GetPoint(2)
+        return topOf(f) + (p == "TOPRIGHT" and -y or f:GetHeight() - y)
+    end
+    local function textEnd(f)
+        local label = f.lines[f.block.lines[#f.block.lines].key].label
+        local _, _, _, _, y = label:GetPoint(1)
+        return topOf(f) - y + label:GetStringHeight()
+    end
+    local function check(note)
+        local rows = { Tr.frames["quest:1"], Tr.frames["quest:2"], Tr.frames["quest:3"] }
+        for i, f in ipairs(rows) do
+            local _, rel1, _, x1 = f.hi:GetPoint(1)
+            local _, rel2, _, x2 = f.hi:GetPoint(2)
+            T.eq(rel1, f, note); T.eq(rel2, f, note)
+            T.eq(x1, 0, note .. ": flush at the left"); T.eq(x2, 0, note .. ": and at the right")
+            T.eq(f.hi:GetParent(), f, note .. ": on its own row, so it fades and clips with it")
+            T.truthy(washBottom(f) > textEnd(f), note .. ": the wash reaches past the last line")
+            if rows[i + 1] then
+                T.truthy(washBottom(f) < topOf(rows[i + 1]), note .. ": and ends above the next quest's title")
+            end
+        end
+        local air1 = washBottom(rows[1]) - textEnd(rows[1])
+        T.eq(washBottom(rows[2]) - textEnd(rows[2]), air1, note .. ": a wrapped description gets the same air as a counted objective")
+        T.eq(washBottom(rows[3]) - textEnd(rows[3]), air1, note .. ": and so does the last quest")
+        return washTop(rows[2]), topOf(rows[2])
+    end
+    local topNormal, rowNormal = check("normal")
+    DaylightUI:Set("Quests", "compact", true); stub.RunTimers()
+    local topCompact, rowCompact = check("compact")
+    T.truthy(rowCompact - topCompact < rowNormal - topNormal, "a compact list leaves less room above the title")
+    stub.measure = nil
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
 T.test("quests clicks: rowTips off, a quest under the mouse shows no tooltip but still lights", function()
@@ -2982,7 +3174,7 @@ T.test("choice: Questie's tracker, the journal's tooltip still works", function(
     _G.Questie = nil
 end)
 
-T.test("choice: without Questie no switch", function()
+T.test("choice: without Questie no question, and the switch waits for a reload", function()
     local _, ns = load({ quests = {} })
     stub.RunTimers()
     T.falsy(choiceShown(), "nothing asked")
@@ -2994,10 +3186,14 @@ T.test("choice: without Questie no switch", function()
         end
     end
     T.truthy(item, "the switch is in the options")
-    T.truthy(item.hidden and item.hidden(), "hidden without Questie")
-    -- Even set off (a profile from a PC with Questie), ours still draws.
+    -- Set off, ours keeps drawing until the reload hands over to the game's.
+    local asked
+    local was = DaylightUI.EditMode.AskReload
+    DaylightUI.EditMode.AskReload = function(text) asked = text end
     DaylightUI:Set("Quests", "tracker", false)
-    T.eq(ns.Tracker.Wanted(), true, "no Questie: ours is the only tracker")
+    DaylightUI.EditMode.AskReload = was
+    T.eq(ns.Tracker.Wanted(), true, "the game's tracker can't start before a reload")
+    T.truthy(asked, "asks for the reload")
 end)
 
 -- ---------------------------------------------------------------------
@@ -3651,4 +3847,129 @@ T.test("zone order: right-click Quests sorts the zones A to Z, by level, or back
     got.pick("zonesLog"); settle()
     T.isnil(DaylightUI.DB.Character().questZoneOrder)
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- Game-behavior audit (the game's QuestObjectiveTracker and its item buttons).
+
+-- A quest started by an item goes into the client's pop-up list and the quest
+-- window closes (QuestFrame.lua, QUEST_DETAIL with a start item). Only a tracker
+-- shows that list: without a row the quest can't be opened at all.
+T.test("quests pop-ups: a discovered quest shows on top, opens on a click and leaves", function()
+    local Tr, ns, settle = tracker({ quests = { STEW }, titles = { [77] = "The Defias Brotherhood" } })
+    QW.state.popups = { { 77, "OFFER" } }
+    stub.FireEvent("QUEST_FINISHED"); settle()
+    local f = Tr.frames["popup:77"]
+    T.truthy(f, "a row for it")
+    T.eq(Tr.shown[2].key, "popup:77", "right under the Quests header, above every zone")
+    T.eq(f.lines.title.label:GetText(), "The Defias Brotherhood")
+    T.eq(f.lines.popup.label:GetText(), ns.Data.POPUP_OFFER)
+    click(Tr, "popup:77")
+    T.deq(QW.Calls("offer"), { 77 }, "the game's ShowQuestOffer")
+    T.deq(QW.Calls("popupRemoved"), { 77 })
+    settle()
+    T.isnil(Tr.frames["popup:77"], "gone once opened")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("quests pop-ups: shown with nothing tracked, unfold a folded list, skip a quest with no title yet", function()
+    local Tr, ns, settle = tracker({ quests = {}, titles = { [77] = "The Defias Brotherhood" } })
+    Tr.Folds().quests = true
+    QW.state.popups = { { 78, "OFFER" }, { 77, "OFFER" } }
+    stub.FireEvent("QUEST_FINISHED"); settle()
+    T.truthy(Tr.frames["popup:77"], "shown though no quest is tracked")
+    T.isnil(Tr.frames["popup:78"], "no title known yet: waits, as the game's does")
+    T.isnil(Tr.Folds().quests, "the list unfolds for it (the game's ForceExpand)")
+    -- A complete pop-up hands the quest in.
+    QW.state.popups = { { 77, "COMPLETE" } }
+    stub.FireEvent("QUEST_FINISHED"); settle()
+    T.eq(Tr.frames["popup:77"].lines.popup.label:GetText(), ns.Data.POPUP_COMPLETE)
+    click(Tr, "popup:77")
+    T.deq(QW.Calls("complete"), { 77 })
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("quests: the gold a quest still needs shows as a line and follows your money", function()
+    local Tr, ns, settle = tracker({ money = 2000, quests = { QW.quest(1, "Pay the Toll", { money = 5000,
+        objs = { { text = "Toll paid", done = false } } }) } })
+    local f = Tr.frames["quest:1"]
+    T.truthy(f.lines["obj:money"], "a money line while short")
+    T.truthy(f.lines["obj:money"].label:GetText():find(DaylightUI.MoneyString(2000), 1, true), "what you have")
+    T.truthy(f.lines["obj:money"].label:GetText():find(DaylightUI.MoneyString(5000), 1, true), "what it needs")
+    QW.state.money = 6000
+    stub.FireEvent("PLAYER_MONEY"); settle()
+    T.isnil(Tr.frames["quest:1"].lines["obj:money"], "enough now: gone, as in the game")
+end)
+
+T.test("quests: the priority quest shows the game's waypoint line", function()
+    local Tr = tracker({ focus = 1, quests = { QW.quest(1, "Far Away", { waypoint = "Take the boat to Menethil",
+        objs = { { text = "Thing: 0/1", have = 0, need = 1 } } }), QW.quest(2, "Other", { waypoint = "Not focused" }) } })
+    T.truthy(Tr.frames["quest:1"].lines.waypoint, "the focused quest")
+    T.truthy(Tr.frames["quest:1"].lines.waypoint.label:GetText():find("Take the boat", 1, true))
+    T.isnil(Tr.frames["quest:2"].lines.waypoint, "only the focused one, as the game's")
+end)
+
+local SALVE = { link = "|cffffffff|Hitem:5862::::::::|h[Salve]|h|r", icon = 1, charges = 1 }
+
+T.test("quests items: a ready quest keeps its item when the game says it's still needed", function()
+    local Tr, ns = tracker({ quests = {
+        QW.quest(1, "A", { complete = true, turnIn = "Back", item = { link = SALVE.link, icon = 1, whenComplete = true } }),
+        QW.quest(2, "B", { complete = true, turnIn = "Back", item = SALVE }) } })
+    local s = ns.Data.Snapshot()
+    T.truthy(s.groups[1].quests[1].item, "showItemWhenComplete")
+    T.isnil(s.groups[1].quests[2].item, "the rest still drop it")
+end)
+
+T.test("quests items: Shift-click links the item into an open chat box and never uses it", function()
+    local Tr, ns = tracker({ quests = { QW.quest(1, "A", { item = SALVE }) } })
+    stub.modifiedClicks.CHATLINK = "SHIFT"   -- the game's default (Settings > Modified clicks)
+    ns.Items.Place()
+    local btn = ns.Items.buttons[1]
+    local used = 0
+    C_Item = C_Item or {}
+    local wasEq = C_Item.IsEquippableItem
+    C_Item.IsEquippableItem = function() used = used + 1; return false end
+    local inserted = {}
+    _G.ChatFrameUtil = { InsertLink = function(t) inserted[#inserted + 1] = t; return true end }
+    _G.IsModifiedClick = function(k) return k == "CHATLINK" and QW.state.shift == true end
+    stub.SecureClick(btn, "LeftButton", true); stub.SecureClick(btn, "LeftButton", false)
+    T.eq(used, 1, "a plain click uses it")
+    QW.state.shift = true
+    stub.SecureClick(btn, "LeftButton", true); stub.SecureClick(btn, "LeftButton", false)
+    T.eq(used, 1, "Shift-click doesn't use it")
+    T.deq(inserted, { SALVE.link }, "linked once")
+    QW.state.shift = nil
+    _G.IsModifiedClick = function() return false end
+    _G.ChatFrameUtil = nil
+    C_Item.IsEquippableItem = wasEq
+    stub.modifiedClicks.CHATLINK = nil
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("quests items: the icon dims while its cooldown can't run yet", function()
+    local Tr, ns = tracker({ quests = { QW.quest(1, "A", { item = SALVE, itemCooldown = { 100, 30, 0 } }) } })
+    local btn = ns.Items.buttons[1]
+    ns.Items.Refresh()
+    local r, g, b = btn.icon:GetVertexColor()
+    T.eq(r, ns.Items.WAITING[1], "dimmed like the game's 0.4")
+    QW.state.quests[1].itemCooldown = { 100, 30, 1 }
+    ns.Items.Refresh()
+    r = btn.icon:GetVertexColor()
+    T.eq(r, 1, "back once it runs")
+end)
+
+T.test("quests items: walking into the quest's area runs a light round its button", function()
+    local Tr, ns = tracker({ quests = { QW.quest(1, "A", { item = SALVE }), QW.quest(2, "B", { item = SALVE }) } })
+    local b1, b2 = ns.Items.buttons[1], ns.Items.buttons[2]
+    T.falsy(b1.areaRun and b1.areaRun.on, "not there yet")
+    stub.FireEvent("PLAYER_INSIDE_QUEST_BLOB_STATE_CHANGED", 1, true)
+    T.truthy(b1.areaRun and b1.areaRun.on, "lit")
+    T.falsy(b2.areaRun and b2.areaRun.on, "only that quest's")
+    stub.RunTimers()
+    T.falsy(b1.areaRun.on, "stops after its laps")
+    -- Already inside when a quest's button is set up (the game checks IsInsideQuestBlob then).
+    QW.state.inside = { [3] = true }
+    table.insert(QW.state.quests, QW.quest(3, "C", { item = SALVE }))
+    stub.FireEvent("QUEST_WATCH_LIST_CHANGED", 3, true)
+    stub.RunTimersOnce()   -- the layout, not yet the light's end
+    T.truthy(ns.Items.buttons[3].areaRun.on, "lit on set-up")
 end)

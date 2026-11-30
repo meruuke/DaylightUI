@@ -117,6 +117,37 @@ T.test("dots: a French client reads its own tooltips and spell names", function(
     stub.spells = SPELLS
 end)
 
+-- The French client can write its seconds "12 s" and put a no-break space
+-- after a number; Immolation and Corruption then read as no DoT at all, while
+-- the English client worked.
+T.test("dots: French Corruption and Immolation in every wording the client uses", function()
+    local _, Dots = world()
+    Dots.UseLocale("frFR")
+    local NB = "\194\160"
+    local cases = {
+        { "Corrompt la cible et lui inflige 40 points de dégâts d’Ombre en 12 sec.", 40, SHADOW, 12 },
+        { "Corrompt la cible et lui inflige 40 points de dégâts d’Ombre en 12 s.", 40, SHADOW, 12 },
+        { "Corrompt la cible et lui inflige 40" .. NB .. "points de dégâts d’Ombre en 12" .. NB .. "s.", 40, SHADOW, 12 },
+        { "Brûle l’ennemi et lui inflige 8 points de dégâts de feu, puis 15 points supplémentaires de dégâts de feu en 15 sec.", 15, 4, 15 },
+        { "Brûle l’ennemi et lui inflige 8" .. NB .. "points de dégâts de Feu, puis 15" .. NB .. "points supplémentaires de dégâts de Feu en 15" .. NB .. "s.", 15, 4, 15 },
+    }
+    for i, c in ipairs(cases) do
+        local total, school, dur = Dots.Parse(c[1])
+        T.eq(total, c[2], "case " .. i .. ": the DoT's damage")
+        T.eq(school, c[3], "case " .. i .. ": its school")
+        T.eq(dur, c[4], "case " .. i .. ": its length")
+    end
+    -- Immolation's upfront hit is read too, so its ticks can be learned.
+    T.eq(Dots.Upfront(cases[4][1]), 8, "the hit before the DoT")
+    T.eq(Dots.Upfront(cases[5][1]), 8, "with no-break spaces")
+    T.eq(Dots.Upfront("Brûle l’ennemi et lui inflige 9 à 12 points de dégâts des Arcanes, puis 12 points de dégâts des Arcanes supplémentaires en 9 s."), 10.5, "a range")
+    T.eq(Dots.Upfront(cases[1][1]), 0, "Corruption has none")
+    -- A language with no hit pattern of its own still says it can't tell.
+    Dots.UseLocale("deDE")
+    T.isnil(Dots.Upfront("Verbrennt den Feind und verursacht 8 Punkt(e) Feuerschaden und weitere 15 Punkt(e) Feuerschaden im Verlauf von 15 Sek."))
+    Dots.UseLocale("enUS")
+end)
+
 -- Spanish and Portuguese clients, worded as the classic tooltips on Wowhead
 -- (the Spanish Corruption line is also the one a player reported).
 local SPANISH = {
@@ -571,6 +602,48 @@ T.test("dots: with GUIDs hidden, a hit on your target's target asks no plate", f
     end)
     T.isnil(Dots.KeyOf("targettarget"), "a chained token can't be told apart")
     stub.units.targettarget = nil
+    stub.SetRestriction("Map", false)
+    _G.C_NamePlate = nil
+end)
+
+T.test("dots: with GUIDs hidden, a hit on an arena token asks no plate", function()
+    local _, Dots = world()
+    hiddenGUIDs()
+    stub.units.arena2 = stub.units.target
+    cast(COR)
+    tick(3)
+    local before, errors = Dots.Left("target"), #stub.errors
+    T.noerror(function()
+        stub.FireEvent("UNIT_COMBAT", "arena2", "WOUND", "", stub.Secret(9), SHADOW)
+    end)
+    T.isnil(Dots.KeyOf("arena2"), "an arena token can't be told apart")
+    T.eq(Dots.Left("target"), before, "the hit is dropped")
+    T.eq(#stub.errors, errors, tostring(stub.errors[errors + 1]))
+    stub.units.arena2 = nil
+    stub.SetRestriction("Map", false)
+    _G.C_NamePlate = nil
+end)
+
+-- A refusal nobody knows about yet ("softenemy" stands in; boss tokens are
+-- known on Retail and skipped before the lookup).
+T.test("dots: with GUIDs hidden, a token the plate lookup refuses is reported and dropped", function()
+    local _, Dots = world()
+    hiddenGUIDs()
+    _G.C_NamePlate = { GetNamePlateForUnit = function(unit)
+        if unit == "softenemy" then error("bad argument #1 to 'get' (unit token not allowed)", 2) end
+    end }
+    stub.units.softenemy = stub.units.target
+    cast(COR)
+    tick(3)
+    local before, errors = Dots.Left("target"), #stub.errors
+    T.noerror(function()
+        stub.FireEvent("UNIT_COMBAT", "softenemy", "WOUND", "", stub.Secret(9), SHADOW)
+    end)
+    T.eq(Dots.Left("target"), before, "the hit is dropped")
+    T.eq(#stub.errors, errors + 1, "the refusal is reported once")
+    T.truthy(tostring(stub.errors[errors + 1]):find("unit token not allowed", 1, true))
+    T.isnil(Dots.KeyOf("softenemy"))
+    stub.units.softenemy = nil
     stub.SetRestriction("Map", false)
     _G.C_NamePlate = nil
 end)
@@ -1049,22 +1122,43 @@ T.test("dots draw: the veil hangs off the fill's moving edge and grows back into
     T.truthy(veil:DoesClipChildren(), "never past the bar's start when lethal")
 end)
 
-T.test("dots draw: an angled fill angles both ends of the veil, and its line leans", function()
+-- The veil is a band of the fill as thick as the damage left, both its ends
+-- leaning like the fill's edge. Its back end is a wedge behind the band (as
+-- the heal and shield bars do it), so the line where the damage stops leans
+-- back from the band, never out past the fill's edge. Pushed forward instead,
+-- the line stood a whole cut ahead of the shade and, with little damage left,
+-- out on the bar's empty part (seen in game).
+T.test("dots draw: an angled fill leans the veil's back end and its line back into the fill", function()
     local DUI, Dots = world()
     local _, b = bar()
+    -- The usual lean: the top corner ahead (/ on the right).
     DUI.Style.AngleFill(b, "right", 6)
     local veil = Dots.NewVeil(b)
     Dots.LayoutVeil(veil, b, false)
-    local masks = veil.bar:GetStatusBarTexture().__masks or {}
-    T.eq(#masks, 2, "the fill's edge plus the trail at the damage's end")
+    local tex = veil.bar:GetStatusBarTexture()
+    local masks = tex.__masks or {}
+    T.eq(#masks, 1, "the band wears the fill's edge only: nothing cut off its back")
     T.eq(masks[1], DUI.Style.GetFillMask(b))
+    -- The line's bottom moves back along the cut, its top stays on the band's back.
     local off = veil.edge.__vertexOffsets
-    T.eq(off[1][1], 6); T.eq(off[3][1], 6)
-    -- A square fill: no masks, and the line upright again.
+    T.eq(off[1][1], 0); T.eq(off[3][1], 0)
+    T.eq(off[2][1], -6, "the line's bottom leans back into the fill"); T.eq(off[4][1], -6)
+    -- The wedge sits behind the band, a cut wide, cut by the same line.
+    local w = veil.wedge
+    T.truthy(w and w:IsShown(), "a wedge fills the band's back end")
+    local p, rel, rp = w:GetPoint(1)
+    T.eq(p, "TOPRIGHT"); T.eq(rel, tex); T.eq(rp, "TOPLEFT")
+    T.eq(w:GetWidth(), 6)
+    local wm = w.__masks or {}
+    T.eq(#wm, 2, "its own cut plus the fill's edge, so a little damage stays inside the fill")
+    T.eq(wm[1].__texture, DUI.Style.SlantImage(true, "right", false))
+    T.eq(wm[2], DUI.Style.GetFillMask(b))
+    -- A square fill: no masks, no wedge, the line upright again.
     DUI.Style.AngleFill(b, nil, 0)
     Dots.LayoutVeil(veil, b, false)
-    T.eq(#(veil.bar:GetStatusBarTexture().__masks or {}), 0)
-    T.eq(veil.edge.__vertexOffsets[1][1], 0)
+    T.eq(#(tex.__masks or {}), 0)
+    T.eq(veil.edge.__vertexOffsets[2][1], 0)
+    T.falsy(w:IsShown())
 end)
 
 T.test("dots draw: a flipped fill edge flips the veil's back end and its line", function()
@@ -1074,20 +1168,29 @@ T.test("dots draw: a flipped fill edge flips the veil's back end and its line", 
     DUI.Style.AngleFill(b, "right", 6, true)
     local veil = Dots.NewVeil(b)
     Dots.LayoutVeil(veil, b, false)
-    local masks = veil.bar:GetStatusBarTexture().__masks or {}
-    T.eq(#masks, 2)
-    T.eq(masks[1], DUI.Style.GetFillMask(b))
-    -- The back end is the same line turned round: the left end's cut image.
-    T.eq(masks[2].__texture, DUI.MEDIA .. "mask-slant-l.png", "the damage's end leans the fill's way")
-    -- The line's bottom moves out along the cut, its top stays.
+    T.eq((veil.wedge.__masks or {})[1].__texture, DUI.Style.SlantImage(true, "right", true))
+    -- Now the line's top moves back, its bottom stays.
     local off = veil.edge.__vertexOffsets
-    T.eq(off[1][1], 0); T.eq(off[3][1], 0)
-    T.eq(off[2][1], 6); T.eq(off[4][1], 6)
-    -- Back to the usual lean: top out again, bottom back.
+    T.eq(off[1][1], -6); T.eq(off[3][1], -6)
+    T.eq(off[2][1], 0); T.eq(off[4][1], 0)
+    -- Back to the usual lean: bottom back again, top in place.
     DUI.Style.AngleFill(b, "right", 6)
     Dots.LayoutVeil(veil, b, false)
     off = veil.edge.__vertexOffsets
-    T.eq(off[1][1], 6); T.eq(off[2][1], 0)
+    T.eq(off[1][1], 0); T.eq(off[2][1], -6)
+end)
+
+T.test("dots draw: a fill growing left leans the veil's line back to the right", function()
+    local DUI, Dots = world()
+    local _, b = bar()
+    b:SetReverseFill(true)
+    DUI.Style.AngleFill(b, "left", 6)
+    local veil = Dots.NewVeil(b)
+    Dots.LayoutVeil(veil, b, true)
+    local off = veil.edge.__vertexOffsets
+    T.eq(off[1][1], 0); T.eq(off[2][1], 6, "back is to the right on a fill growing left")
+    local p, rel, rp = veil.wedge:GetPoint(1)
+    T.eq(p, "TOPLEFT"); T.eq(rel, veil.bar:GetStatusBarTexture()); T.eq(rp, "TOPRIGHT")
 end)
 
 T.test("dots draw: the skull rides the end of a long bar in a small window", function()

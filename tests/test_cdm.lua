@@ -1489,6 +1489,59 @@ T.test("cdm effects: a spell's own glow style runs lights round it in place of t
     M:HideAlert(ess[1]); M:HideAlert(ess[2])
 end)
 
+-- A glow's color: the accent, one color, or a gradient of two picked for it.
+-- Saved colors from before the choice existed stay one flat color.
+T.test("cdm effects: a glow can be the accent, one color or a picked gradient, on the ring and the lights", function()
+    local DUI, AB, set, ess = fxWorld()
+    local Fx, M, D = AB.CdmEffects, _G.ActionButtonSpellAlertManager, AB.CdmData
+    local RED, BLUE = { 1, 0, 0 }, { 0, 0, 1 }
+    T.eq(D.SetSpellValue(set, 11, "glowMode", "rainbow"), false, "only a known mode")
+    T.eq(D.SetSpellValue(set, 11, "glowGradient", { lo = RED }), false, "both ends")
+    -- An old save: a color with no mode is one flat color.
+    D.SetSpellValue(set, 11, "glowColor", { 0, 1, 0 })
+    T.eq(Fx.GlowMode(set.pieces[11], "glow"), "solid", "an old color reads as Solid")
+    pass(AB)
+    M:ShowAlert(ess[1])
+    local g = Fx.GlowFrame(ess[1])
+    T.eq(g.parts.mid.tex.__gradient, nil, "flat")
+    T.eq(g.parts.mid.tex.__vertex[2], 1, "green")
+    M:HideAlert(ess[1])
+    -- Gradient: the ring's middle runs from one picked color to the other.
+    T.eq(D.SetSpellValue(set, 11, "glowMode", "gradient"), true)
+    T.eq(D.SetSpellValue(set, 11, "glowGradient", { lo = RED, hi = BLUE }), true)
+    pass(AB)
+    M:ShowAlert(ess[1])
+    local gr = g.parts.mid.tex.__gradient
+    T.truthy(gr, "a gradient on the ring")
+    T.truthy(gr[2].r == 1 and gr[2].b == 0, "starts red")
+    T.truthy(gr[3].r == 0 and gr[3].b == 1, "ends blue")
+    M:HideAlert(ess[1])
+    -- The lights take the same two colors.
+    D.SetSpellValue(set, 11, "glowStyle", "comet")
+    pass(AB)
+    M:ShowAlert(ess[1])
+    T.truthy(g.glowColors[1][1] == 1 and g.glowColors[1][3] == 0, "lights start red")
+    T.truthy(g.glowColors[2][1] == 0 and g.glowColors[2][3] == 1, "and end blue")
+    M:HideAlert(ess[1])
+    -- Accent: the saved color stays out of it.
+    T.eq(D.SetSpellValue(set, 11, "glowMode", "accent"), true)
+    T.eq(Fx.GlowPaint(set.pieces[11], "glowColor"), nil, "the accent")
+    D.SetSpellValue(set, 11, "glowStyle", "ring")
+    pass(AB)
+    M:ShowAlert(ess[1])
+    local lo, hi = DUI.Style.AccentPair()
+    gr = g.parts.mid.tex.__gradient
+    if lo then
+        T.truthy(gr, "a gradient accent")
+        T.near(gr[2].r, lo[1], 1e-6)
+        T.near(gr[3].b, hi[3], 1e-6)
+    else
+        local r = DUI.Style.Accent()
+        T.near(g.parts.mid.tex.__vertex[1], r, 1e-6, "a one-color accent")
+    end
+    M:HideAlert(ess[1])
+end)
+
 T.test("cdm effects: proc glow follows the game's alert on claimed items only", function()
     local DUI, AB, set, ess = fxWorld()
     local Fx, M = AB.CdmEffects, _G.ActionButtonSpellAlertManager
@@ -2257,6 +2310,84 @@ T.test("cdm effects: Overpower lights up after the target dodges, in any stance"
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
+-- Overpower and the other strikes the game opens for 5 s showed no time left,
+-- so a player couldn't tell whether a stance swap was still worth it.
+T.test("cdm window: a lit Overpower counts its 5 s down round the icon, renews, ends", function()
+    local DUI, AB, set, ess = fxWorld()
+    local cds = withCooldowns(ess)
+    cds[111], cds[7384], cds[6572] = { duration = 0 }, { duration = 0 }, { duration = 0 }
+    stub.units.player = stub.units.player or { name = "Tester" }
+    stub.units.player.class = "WARRIOR"
+    local stance, says = 3, {}
+    local spells = { 2457, 71, 2458 }
+    _G.GetNumShapeshiftForms = function() return #spells end
+    _G.GetShapeshiftFormInfo = function(i) return 132349 + i, stance == i, true, spells[i] end
+    C_Spell.IsSpellUsable = function(sid) return says[sid] == true, false end
+    ess[1].cooldownInfo.overrideSpellID = 7384
+    ess[2].cooldownInfo.overrideSpellID = 6572
+    local Fx, CW = AB.CdmEffects, AB.CdmWindow
+    pass(AB)
+    stub.FireEvent("UPDATE_SHAPESHIFT_FORM"); stub.RunTimers()
+    local function frame(dt) stub.Advance(dt); stub.RunOnUpdate(CW.driver, dt) end
+    T.isnil(CW.Left(ess[1]), "nothing to count before a dodge")
+    stub.FireEvent("UNIT_COMBAT", "target", "DODGE", "", 0, 1); stub.RunTimers()
+    T.eq(CW.Left(ess[1]), 5, "the dodge: 5 s")
+    local p = CW.Parts(ess[1])
+    T.truthy(p and p.frame:IsShown(), "drawn on the icon")
+    T.eq(p.text:GetText(), "5")
+    T.eq(p.trace.p, 1, "the line goes all the way round")
+    T.isnil(CW.Parts(ess[2]), "only the spell that lit")
+    frame(2)
+    T.eq(p.text:GetText(), "3", "2 s later")
+    T.near(p.trace.p, 0.6, 0.001, "the line ran out by 2/5")
+    local fw = p.frame:GetWidth()
+    T.truthy(fw > 0, "the line's frame has a size")
+    T.near(p.trace.top:GetWidth(), fw, 0.01, "at 3/5 the top edge is still whole")
+    T.near(p.trace.right:GetHeight(), 0.2 * fw, 0.01, "and a fifth of the right side")
+    -- Revenge lights at the same time: each counts its own.
+    says[6572] = true
+    stub.FireEvent("SPELL_UPDATE_USABLE"); stub.RunTimers()
+    T.eq(CW.Left(ess[2]), 5, "Revenge starts its own 5 s")
+    T.near(CW.Left(ess[1]), 3, 0.001, "Overpower keeps its own")
+    -- Dodged again while lit: full time back. The target's dodge is Overpower's
+    -- trigger, not Revenge's.
+    frame(1)
+    stub.FireEvent("UNIT_COMBAT", "target", "DODGE", "", 0, 1); stub.RunTimers()
+    T.eq(CW.Left(ess[1]), 5, "a new dodge: 5 s again")
+    T.near(CW.Left(ess[2]), 4, 0.001, "Revenge isn't renewed by the target's dodge")
+    stub.FireEvent("UNIT_COMBAT", "player", "WOUND", "BLOCK", stub.Secret(30), 1); stub.RunTimers()
+    T.eq(CW.Left(ess[2]), 5, "a blocked hit on you renews Revenge")
+    -- Runs out.
+    frame(5.05)
+    T.isnil(CW.Left(ess[1]), "Overpower's time is up")
+    T.isnil(CW.Left(ess[2]), "Revenge's too")
+    T.isnil(CW.driver:GetScript("OnUpdate"), "nothing left counting: no per-frame work")
+    -- The game still says Revenge is usable: no second count from nothing.
+    stub.FireEvent("SPELL_UPDATE_USABLE"); stub.RunTimers()
+    T.isnil(CW.Left(ess[2]), "spent: it doesn't start over by itself")
+    stub.FireEvent("UNIT_COMBAT", "player", "PARRY", "", 0, 1); stub.RunTimers()
+    T.eq(CW.Left(ess[2]), 5, "a parry starts it again")
+    -- Cast it: gone at once.
+    says[6572] = false
+    stub.FireEvent("UNIT_COMBAT", "target", "DODGE", "", 0, 1); stub.RunTimers()
+    T.eq(CW.Left(ess[1]), 5)
+    stub.FireEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 7384); stub.RunTimers()
+    stub.FireEvent("SPELL_UPDATE_USABLE"); stub.RunTimers()
+    T.isnil(CW.Left(ess[1]), "used: no time left shown")
+    T.isnil(CW.Left(ess[2]), "Revenge no longer usable: gone too")
+    -- On cooldown it isn't counted even if the game says usable.
+    stance = 1
+    stub.FireEvent("UPDATE_SHAPESHIFT_FORM"); stub.RunTimers()
+    cds[7384] = { duration = 5, startTime = GetTime(), isActive = true }
+    says[7384] = true
+    cdEvent()
+    T.isnil(CW.Left(ess[1]), "on its cooldown: no count")
+    cds[7384] = { duration = 0 }
+    cdEvent()
+    T.eq(CW.Left(ess[1]), 5, "Battle Stance: the game's yes starts it")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
 -- Arcane Shot with every Visibility on Show vanished with no target (not
 -- usable, out of range), on and off cooldown.
 T.test("cdm effects: every Visibility on Show keeps a spell shown when it isn't usable", function()
@@ -2840,6 +2971,20 @@ T.test("cdm effects: switching On cooldown back to show, or letting go, restores
     stub.actionbars.CdmData.SetSwitch("on", false)
     unplace(AB.CdmData, set, 11); pass(AB)
     T.eq(ess[1]:GetAlpha(), 1, "let go with the option already show")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- Glow to recast runs on your own cast's clock, so it can light while the buff
+-- can't be read. A pass that no longer reports the item turns it off.
+T.test("cdm effects: a recast glow with the buff unknown goes out once the pass stops reporting it", function()
+    local DUI, AB, set, ess, bars = fxWorld()
+    local Fx = AB.CdmEffects
+    set.pieces[21].clipGlow = true
+    pass(AB)
+    Fx.SetDown(bars[1], set.pieces[21], nil, true)
+    T.truthy(Fx.GlowShown(bars[1]), "lit on your cast's clock")
+    Fx.EndPass({})
+    T.falsy(Fx.GlowShown(bars[1]), "not reported: the glow goes out")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
@@ -4021,3 +4166,39 @@ T.test("cdm buff up: Cooldown and buff stays bright while its buff is up, fades 
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 end
+
+-- Frenzy is a Beast Mastery talent: after a crit the pet gets its own Frenzy buff
+-- (19615). The game's tracked buff watches the hunter, so it never lit. Offered
+-- as a buff piece and watched on the pet by the pet buff's id.
+T.test("cdm custom: Frenzy is offered and watched on your pet by the pet's buff", function()
+    loadWorld({ actionbars = true })
+    plainAuras()
+    stub.SetUnits({ player = { class = "HUNTER" }, pet = { name = "Fang" } })
+    local AB = stub.actionbars
+    local C = AB.CdmCustom
+    stub.knownSpells = { [19621] = true }
+    C.Forget()
+    local listed = {}
+    for _, e in ipairs(C.Tray()) do listed[e.id] = e end
+    T.truthy(listed.s19621, "Frenzy is in the tray")
+    T.eq(C.KeyOfSpell(19621), "s19621", "the game's Frenzy row is this piece")
+    T.truthy(C.Ranks("s19621")[19615], "watched by the pet buff's id")
+    T.eq(C.Track("s19621"), "aura", "a talent's buff has no cooldown")
+    T.truthy(C.OnPet("s19621"), "on the pet")
+    local h = CreateFrame("Frame", nil, UIParent)
+    h.size = 30
+    AB.CdmAuras.Setup(h, "s19621")
+    AB.CdmAuras.Track(h)
+    local seen = {}
+    for _, k in ipairs(h.containers) do seen[k.unit .. " " .. k.c.__groups.a.filter] = true end
+    T.truthy(seen["pet HELPFUL"], "your pet is watched")
+    h.wantsUp = true
+    stub.auras.pet = { HELPFUL = { { spellId = 19615, duration = 8, expirationTime = GetTime() + 8,
+        sourceUnit = "pet", isFromPlayerOrPlayerPet = true } } }
+    stub.FireEvent("UNIT_AURA", "pet", { isFullUpdate = true }); stub.RunTimers()
+    T.eq(h.up, true, "up while the pet has Frenzy")
+    stub.auras.pet = {}
+    stub.FireEvent("UNIT_AURA", "pet", { isFullUpdate = true }); stub.RunTimers()
+    T.eq(h.up, false, "gone when it fades")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)

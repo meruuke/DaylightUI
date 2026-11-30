@@ -35,7 +35,7 @@ ns.Window = Book
 Book.NAME = "DaylightUIBook"
 Book.SIZE = { spells = { 600, 600 }, talents = { 720, 563 }, training = { 600, 600 } }
 -- Retail's class, hero and spec trees side by side need about twice the width.
-if (select(4, GetBuildInfo()) or 0) >= 100000 then Book.SIZE.talents = { 1240, 660 } end
+if DUI.IS_RETAIL then Book.SIZE.talents = { 1240, 660 } end
 Book.TOP = -104   -- fallback when there's no game frame to read: the game's center panel spot
 
 -- Fallback class icons from the core media, used when the UnitFrames module
@@ -222,6 +222,27 @@ function Book.OnTabSet(_, _, tabID)
     if page ~= Book.frame.current then Book.Show(page) end
 end
 
+-- Shift-P (the game's pet book key) turns the game's book to its Pet category,
+-- and the game's book reopens on whatever category it last showed. Daylight UI's
+-- list holds every category at once, so it jumps to the pet spells whenever the
+-- game's book turns to them. Only read: the game's own frame keeps its state.
+function Book.PetCategory()
+    local g = Book.Game()
+    local sb = g and g.SpellBookFrame
+    local cats = type(PlayerSpellsUtil) == "table" and PlayerSpellsUtil.SpellBookCategories
+    if type(sb) ~= "table" or type(sb.IsCategoryActive) ~= "function" or type(cats) ~= "table" or not cats.Pet then
+        return false
+    end
+    return sb:IsCategoryActive(cats.Pet) == true
+end
+
+function Book.FollowCategory()
+    local pet = Book.PetCategory()
+    local was = Book.onPet
+    Book.onPet = pet
+    if pet and not was and ns.Spells then ns.Spells.JumpPet() end
+end
+
 -- The game's book keeps its own panel layout (its width and area). Daylight UI
 -- never writes them: an attribute keeps the taint of whoever wrote it, and the
 -- game's next opening or closing of the book then ran tainted (blocked action
@@ -336,7 +357,8 @@ function Book.Apply()
     local talents = f.pages.talents
     if talents and talents:IsVisible() then ns.Talents.Fill(talents) end   -- repaint accent rings and glows
     local spells = f.pages.spells
-    if spells and spells:IsVisible() then ns.Spells.Fill(spells, true)
+    -- Eased: a list switch (on the page or the options page) glides the spells to their new places.
+    if spells and spells:IsVisible() then ns.Spells.Fill(spells, true, true)
     elseif ns.Spells then ns.Spells.dirty = true end   -- refill on next use, including combat cast buttons
     local training = f.pages.training
     if training and training:IsVisible() then ns.Training.Refresh() end   -- repaint accent and gold
@@ -433,6 +455,8 @@ function Book.Build(mod)
     local reg = _G.EventRegistry
     if type(reg) == "table" and type(reg.RegisterCallback) == "function" then
         reg:RegisterCallback("PlayerSpellsFrame.TabSet", Book.OnTabSet, Book)
+        reg:RegisterCallback("PlayerSpellsFrame.SpellBookFrame.DisplayedSpellsChanged", Book.FollowCategory, Book)
+        reg:RegisterCallback("PlayerSpellsFrame.CloseFrame", function() Book.onPet = nil end, Book)
     end
     DUI.RegisterEvent("PLAYER_REGEN_DISABLED", function() Book.FightStarts() end)
     DUI.RegisterEvent("PLAYER_REGEN_ENABLED", function() Book.FightEnds() end)

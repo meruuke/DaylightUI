@@ -9,7 +9,7 @@
 ## Notes-deDE: Sanfte, schlichte Rahmen für Spieler, Ziel, Ziel des Ziels, Begleiter und Fokus, mit Zauberleisten, Schlagtimern und Schwächungszaubern des Ziels.
 ## Author: Daylight
 ## Category: DaylightUI
-## Version: 2.4.1
+## Version: 2.5.2
 ## IconTexture: Interface\AddOns\DaylightUI\Media\logo-64.png
 ## Dependencies: DaylightUI
 ## OptionalDeps: Clique
@@ -33,6 +33,7 @@ GroupParts.lua
 GroupPrivate.lua
 Group.lua
 Raid.lua
+RaidPets.lua
 PartyPets.lua
 PartyTargets.lua
 PartyCasts.lua
@@ -45,6 +46,7 @@ ClickBinder.lua
 ClickCastPage.lua
 AuraListsPage.lua
 PowerBar.lua
+FormModel.lua
 DruidBars.lua
 Personal.lua
 Arrive.lua

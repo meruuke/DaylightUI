@@ -642,6 +642,12 @@ T.test("rolls card: rows sort best first and the winner wears the accent", funct
     DaylightUI:Set("general", "lastNames.rolls", true)
     S.RollCard.Fill(card, S.RollData.drops[id], { mode = "full", open = true, settings = S.RollStack.Settings() })
     T.eq(card.rows[1].name:GetText(), "Bram Holloway", "full names when asked")
+    DaylightUI:Set("general", "lastNames.rolls", "initialLast")
+    S.RollCard.Fill(card, S.RollData.drops[id], { mode = "full", open = true, settings = S.RollStack.Settings() })
+    T.eq(card.rows[1].name:GetText(), "B. Holloway", "a short style")
+    DaylightUI:Set("general", "lastNames.rolls", "first")
+    S.RollCard.Fill(card, S.RollData.drops[id], { mode = "full", open = true, settings = S.RollStack.Settings() })
+    T.eq(card.rows[1].name:GetText(), "Bram", "first names again")
 end)
 
 T.test("rolls card: text colors follow the look rules", function()
@@ -728,6 +734,24 @@ T.test("rolls stack: one roll shows in full with its list", function()
     T.eq(#St.Cards(), 1)
     T.truthy(St.Cards()[1]:IsShown())
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- Another addon's panel in the same strata, already high (OneForAll's loot list
+-- under its dungeon tracker opens itself as a roll starts and takes the mouse):
+-- the stack comes up over it, or its buttons can't be clicked.
+T.test("rolls stack: a new roll comes up over another addon's panel", function()
+    local S, RW = rollsLogin()
+    local panel = CreateFrame("Frame", nil, UIParent)
+    panel:SetFrameStrata("DIALOG")
+    panel:SetFrameLevel(60)
+    panel:EnableMouse(true)
+    panel:Show()
+    RW.Drop({ name = "Band of Accuria", link = RING, players = SEVEN })
+    local St = S.RollStack
+    T.truthy(St.frame:GetFrameLevel() > panel:GetFrameLevel(), "the stack is above the panel")
+    panel:SetFrameLevel(St.frame:GetFrameLevel() + 5)
+    RW.Drop({ name = "Robe of Volatile Power", link = ROBE, players = SEVEN })
+    T.truthy(St.frame:GetFrameLevel() > panel:GetFrameLevel(), "and again for the next roll")
 end)
 
 T.test("rolls stack: a click on the card folds or opens its list", function()
@@ -1091,6 +1115,36 @@ T.test("rolls stack: leaving the group ends every roll and its card leaves", fun
     T.eq(cardFor(S, a).sum:GetText(), S.RollCard.TEXT.leftGroup)
     tick(S, S.RollStack.Settings().linger + 0.5)
     T.isnil(next(S.RollData.drops), "no card stays")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- The group breaks up while the client still counts you in it when GROUP_LEFT
+-- comes: the roster clears only with the update after it.
+T.test("rolls stack: a group that breaks up ends the roll once the roster clears", function()
+    local S, RW = rollsLogin()
+    local id = RW.Drop({ name = "Demonic Rune", link = RING, players = SEVEN })
+    cardFor(S, id).buttons.pass:Click()
+    stub.FireEvent("GROUP_LEFT", 1, "Party-1")      -- still listed as grouped
+    stub.SetGroup(false)
+    stub.FireEvent("GROUP_ROSTER_UPDATE")
+    T.eq(S.RollData.drops[id].done, true, "the roll ended")
+    T.eq(cardFor(S, id).sum:GetText(), S.RollCard.TEXT.leftGroup)
+    tick(S, S.RollStack.Settings().linger + 0.5)
+    T.isnil(next(S.RollData.drops), "no card stays")
+end)
+
+-- The dungeon's group ends while you're still in your own party: its rolls die
+-- with it, even though IsInGroup() with no category still says yes.
+T.test("rolls stack: leaving the instance group ends its rolls while a home party remains", function()
+    local S, RW = rollsLogin()
+    local id = RW.Drop({ name = "Demonic Rune", link = RING, players = SEVEN })
+    cardFor(S, id).buttons.pass:Click()
+    local real = _G.IsInGroup
+    _G.IsInGroup = function(category) return category ~= 2 end
+    stub.FireEvent("GROUP_LEFT", 2, "Party-2")
+    stub.FireEvent("GROUP_ROSTER_UPDATE")
+    _G.IsInGroup = real
+    T.eq(S.RollData.drops[id].done, true, "the roll ended")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 

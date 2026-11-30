@@ -17,13 +17,39 @@ Rows.CHEVRON = 12
 Rows.ZONE_CHEVRON = 10
 Rows.LIFT = 1          -- how far a hovered quest title moves toward white
 Rows.GLOW = DUI.MEDIA .. "glow.png"
-Rows.HI_PAD = 2        -- the hover wash past a quest's top and bottom (half the compact gap)
+Rows.HI_PAD = 2        -- a dragged zone's card past its quests' top and bottom
+Rows.HI_PAD_BOTTOM = 5 -- the hover wash below a quest's last line of text (its height already holds the letters' tails); less where the gap is smaller
 Rows.GLOW_SIZE = 30    -- glow behind a hovered icon
 Rows.GLOW_ALPHA = 0.85
 Rows.glowParent = nil  -- the tracker's holder, outside the list (which clips)
 Rows.Effects = {}      -- filled in by the motion code; empty means nothing plays
 
 local pools = {}
+
+-- The wash behind a hovered quest: flush with the row at its sides, like every list row's
+-- wash, with half the gap above the title and a little room below. Its bottom follows the
+-- last line's real text (not the block's height, which is an estimate and ends with the gap
+-- to the next quest): a wrapped description and a counted objective got different amounts
+-- of air under them. The first paint of a row has no lines yet, so a block's own end stands in.
+function Rows.PlaceWash(f, b)
+    local gap = b and b.gap or 0
+    local last = b and b.lines and b.lines[#b.lines]
+    local bottom
+    if last then
+        local l = f.lines[last.key]
+        local sh = l and l.label and l.label.GetStringHeight and l.label:GetStringHeight()
+        if type(sh) == "number" and not DUI.IsSecret(sh) and sh > 0 then bottom = last.y + sh else bottom = last.y + (last.h or 0) end
+    end
+    f.hi:ClearAllPoints()
+    -- Above, half the gap to the quest before it.
+    f.hi:SetPoint("TOPLEFT", f, "TOPLEFT", 0, math.ceil(gap / 2))
+    if bottom then
+        -- Never into the next quest's title: a compact list's gap is smaller than the pad.
+        f.hi:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", 0, -(bottom + math.min(Rows.HI_PAD_BOTTOM, math.max(0, gap - 1))))
+    else
+        f.hi:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, gap - Rows.HI_PAD_BOTTOM)
+    end
+end
 
 local function newBlock(kind, parent)
     local f = CreateFrame("Button", nil, parent)
@@ -45,14 +71,13 @@ local function newBlock(kind, parent)
         f.chevron:SetTexture(Look.CHEVRON)
         f.chevron:SetSize(Rows.ZONE_CHEVRON, Rows.ZONE_CHEVRON)
     else
-        -- The shared list-row hover wash, as in the quest log, reaching half the
-        -- gap above and below so the hovered quest reads as one block.
+        -- The shared list-row hover wash, as in the quest log: flush with the row at its
+        -- sides, half the gap above the title and a little under the last line (Rows.PlaceWash).
         local W = DUI.Win.Parts
         f.hi = f:CreateTexture(nil, "BACKGROUND")
         f.hi:SetTexture(W.WHITE)
         f.hi:SetVertexColor(W.HI[1], W.HI[2], W.HI[3], W.HI[4])
-        f.hi:SetPoint("TOPLEFT", f, "TOPLEFT", 0, Rows.HI_PAD)
-        f.hi:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, -Rows.HI_PAD)
+        Rows.PlaceWash(f)
         f.hi:Hide()
         for _, name in ipairs({ "ring", "ready", "failed" }) do
             local t = f:CreateTexture(nil, "ARTWORK")
@@ -281,7 +306,10 @@ local function paintLine(f, l, ln, b, look, fx)
         Style.SetTextSize(l.count, s.objective)
         l.count:ClearAllPoints()
         l.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, -ln.y)
-        l.count:SetText(o.kind == "count" and (o.have .. "/" .. o.need) or (o.kind == "bar" and (o.pct .. "%")) or "")
+        -- The count rolls to its new number (only the digits that changed move); a
+        -- line reused for another objective is written at once.
+        DUI.Motion.Roll(l.count, o.kind == "count" and (o.have .. "/" .. o.need) or (o.kind == "bar" and (o.pct .. "%")) or "",
+            nil, tostring(f.key) .. tostring(l.key))
         l.count:SetTextColor(Look.Color(look, "count"))
         l.count:SetShown(counted and not o.done)
         l.tick:ClearAllPoints()
@@ -306,7 +334,8 @@ local function paintLine(f, l, ln, b, look, fx)
             paintTimer(l, b.quest and b.quest.timer, look)
         else
             l.label:SetText(ln.text)
-            l.label:SetTextColor(Look.Color(look, ln.kind == "failed" and "failed" or "objective"))
+            if ln.kind == "popup" then Style.InkText(l.label, "pop")   -- what a click does, in the accent
+            else l.label:SetTextColor(Look.Color(look, ln.kind == "failed" and "failed" or "objective")) end
         end
     end
 end
@@ -354,7 +383,7 @@ local function paintFilter(f, b, look)
     f.sep:SetWidth(Rows.FILTER_SEP)
     f.sep:ClearAllPoints()
     f.sep:Show()
-    local y = b.textH + Layout.HEADER_PAD + Layout.HEADER_LINE + 3
+    local y = Layout.HEADER_TOP + b.textH + Layout.HEADER_PAD + Layout.HEADER_LINE + 3
     local right = f
     for i = #words, 1, -1 do
         local w = words[i]
@@ -383,19 +412,19 @@ local function paintHeader(f, b, look)
     Style.SetTextSize(f.label, s.header)
     Look.PaintText(f.label, look, "header", DUI.Style.Upper(b.label))
     f.label:ClearAllPoints()
-    f.label:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+    f.label:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -Layout.HEADER_TOP)
     Style.SetTextSize(f.count, s.header)
-    f.count:SetText(b.count)
+    DUI.Win.Parts.Count(f.count, b.count, b.key)   -- the log's n/max and a folded zone's count roll
     f.count:SetTextColor(Look.Color(look, "done"))
     f.count:ClearAllPoints()
-    f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(Rows.CHEVRON + 4), 0)
+    f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(Rows.CHEVRON + 4), -Layout.HEADER_TOP)
     f.chevron:ClearAllPoints()
-    f.chevron:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, -1)
+    f.chevron:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, -1 - Layout.HEADER_TOP)
     Rows.LightChevron(f, false, true)
     turnChevron(f, b)
     Look.PaintTexture(f.rule, look, "headerLine", 0.9)
     f.rule:ClearAllPoints()
-    local y = b.textH + Layout.HEADER_PAD
+    local y = Layout.HEADER_TOP + b.textH + Layout.HEADER_PAD
     f.rule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -y)
     f.rule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, -y)
     f.rule:SetHeight(Layout.HEADER_LINE)
@@ -415,16 +444,48 @@ local function paintZone(f, b, look)
     if not f.hovered then Rows.LightChevron(f, false, true) end
     turnChevron(f, b)
     Style.SetTextSize(f.count, look.s.zone)
-    f.count:SetText(b.count)
+    DUI.Win.Parts.Count(f.count, b.count, b.key)   -- the log's n/max and a folded zone's count roll
     f.count:SetTextColor(Look.Color(look, "done"))
     f.count:ClearAllPoints()
     f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(Rows.CHEVRON + 4), -Layout.ZONE_TOP)
     f.count:SetShown(b.folded == true)
 end
 
+-- A pop-up (the client's list): an accent "!" in the icon's place, an accent edge
+-- on the left and a faint wash fading to the right. Made the first time a row
+-- shows one, hidden on rows that don't.
+Rows.POPUP_EDGE = 2
+Rows.POPUP_WASH = 0.14
+local function paintPopup(f, on)
+    if not on then
+        if f.bang then f.bang:Hide(); f.edge:Hide(); f.wash:Hide() end
+        return
+    end
+    if not f.bang then
+        f.bang = Style.Text(f, Style.SIZE.body, "CENTER")
+        f.bang:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+        f.bang:SetWidth(Layout.ICON)
+        f.edge = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+        f.edge:SetTexture(Look.WHITE)
+        f.edge:SetPoint("TOPRIGHT", f, "TOPLEFT", -3, Rows.HI_PAD)
+        f.edge:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", -3, -Rows.HI_PAD)
+        f.wash = f:CreateTexture(nil, "BACKGROUND")
+        f.wash:SetTexture(Look.WHITE)
+        f.wash:SetPoint("TOPLEFT", f, "TOPLEFT", -3, Rows.HI_PAD)
+        f.wash:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, -Rows.HI_PAD)
+    end
+    f.edge:SetWidth(DUI.Pixel.Px(f, Rows.POPUP_EDGE))
+    Style.PaintAccentText(f.bang, "!")
+    Style.PaintAccent(f.edge, 1, "VERTICAL")
+    local r, g, b = Style.Accent()
+    f.wash:SetGradient("HORIZONTAL", CreateColor(r, g, b, Rows.POPUP_WASH), CreateColor(r, g, b, 0))
+    f.bang:Show(); f.edge:Show(); f.wash:Show()
+end
+
 local function paintBlock(f, b, look, opts, events)
     local q = b.quest
     local state = q and q.state or nil
+    paintPopup(f, state == "popup")
     f.ring:SetShown(state == "active")
     f.ring:SetVertexColor(unpack(Look.RING))
     f.ready:SetShown(state == "ready")
@@ -460,7 +521,7 @@ function Rows.Paint(f, b, look, opts)
     f:SetHeight(math.max(1, b.h))
     if b.kind == "header" then paintHeader(f, b, look)
     elseif b.kind == "zone" then paintZone(f, b, look)
-    else paintBlock(f, b, look, opts, events) end
+    else paintBlock(f, b, look, opts, events); Rows.PlaceWash(f, b) end
     f.painted = true
     Rows.look = look
     if f.lift then Rows.Lift(f, f.lift) end   -- currently hovered
@@ -621,8 +682,6 @@ function E.Objective(f, l, last, o, look)
         Rows.Sheen(l, f)
         Motion.Pop(l.tick, 0.6, Motion.NORMAL)
         lerpColor(l.label, { Look.Color(look, "objective") }, { Rows.ObjColor(look, o) }, Motion.SLOW, "quests:obj:" .. tostring(f.key) .. l.key)
-    elseif o.kind == "count" and type(last.have) == "number" and o.have > last.have then
-        Motion.Bump(l.count, 1.15, Motion.FAST)
     end
 end
 

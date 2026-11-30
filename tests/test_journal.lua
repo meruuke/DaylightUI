@@ -67,7 +67,8 @@ T.test("journal: covers the game's panel, a level up, the game's pieces see-thro
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
     local f = open(J)
     T.truthy(f, "built")
-    T.eq(f:GetParent(), QuestMapFrame, "a child of the game's panel: shows, hides and fades with it")
+    T.eq(f:GetParent(), J.holder, "in a holder of its own, outside the map")
+    T.eq(select(2, f:GetPoint(1)), QuestMapFrame, "lying over the game's panel")
     T.eq(f:GetFrameStrata(), "HIGH")
     T.eq(f:GetFrameLevel(), J.LEVEL)
     T.eq(f:IsVisible(), true)
@@ -75,6 +76,53 @@ T.test("journal: covers the game's panel, a level up, the game's pieces see-thro
     T.eq(QuestMapFrame.Background:GetAlpha(), 0)
     T.eq(QuestMapFrame:IsShown(), true, "the game's panel itself never hidden")
     T.eq(f:IsMouseEnabled(), true, "clicks land on ours")
+end)
+
+-- A player's report: pressing M in a fight, "the game blocked
+-- Button:SetPassThroughButtons()". The game shows the map, lays out its quest
+-- panel and refreshes every pin in one call; the journal's scripts (and its
+-- widgets') inside the map ran in the middle of it, so the refresh went on
+-- tainted. Nothing of Daylight UI's may have a script inside the map: the journal
+-- lives outside and follows the panel from hooks on the map itself.
+T.test("journal: nothing of Daylight UI's runs inside the world map; the journal still follows its panel", function()
+    local J = load(nil, { before = function() _G.UpdateUIPanelPositions = function() end end })
+    local f = open(J)
+    local inside = stub.AddonScriptsInside(WorldMapFrame, { "OnShow", "OnHide", "OnSizeChanged", "OnEnable", "OnDisable" })
+    T.eq(#inside, 0, "Daylight UI code inside the world map: " .. table.concat(inside, ", "))
+    T.eq(f:IsVisible(), true, "shown with the map")
+    T.eq(f:GetFrameStrata(), QuestMapFrame:GetFrameStrata())
+    T.truthy(#shown(f.list.stack.pieces, "quest") > 0, "its list filled")
+    -- The map's side panel closed, then opened again (SetQuestLogPanelShown).
+    QuestMapFrame:Hide(); UpdateUIPanelPositions(WorldMapFrame)
+    T.eq(f:IsVisible(), false, "gone with the panel")
+    QuestMapFrame:Show(); UpdateUIPanelPositions(WorldMapFrame)
+    T.eq(f:IsVisible(), true, "back with it")
+    -- The map fading as you move, and a bigger map: the journal fades and scales along.
+    WorldMapFrame:SetAlpha(0.5)
+    WorldMapFrame:SetScale(1.25)
+    stub.RunOnUpdate(J.holder, 0.02)
+    T.near(f:GetEffectiveAlpha(), QuestMapFrame:GetEffectiveAlpha(), 0.001, "fades with the map")
+    T.near(f:GetEffectiveScale(), QuestMapFrame:GetEffectiveScale(), 0.001, "scales with the map")
+    WorldMapFrame:SetAlpha(1); WorldMapFrame:SetScale(1)
+    QW.ShowLog(false)
+    T.eq(f:IsVisible(), false, "closed with the map")
+    T.eq(J.holder:IsShown(), false, "its holder hidden: nothing runs while the map is shut")
+    -- The controller's D-pad reaches only buttons inside the map it focuses, so
+    -- with the controller UI on the journal goes back inside the panel.
+    _G.GamepadMode = { FrameControlsManager = { FrameShown = function() end, FrameHidden = function() end } }
+    _G.InputUtil = { IsGamepadUIEnabled = function() return true end }
+    QW.ShowLog(true)
+    stub.RunTimers()
+    T.eq(f:GetParent(), QuestMapFrame, "controller: inside the panel")
+    T.eq(f:IsVisible(), true)
+    QW.ShowLog(false)
+    _G.GamepadMode, _G.InputUtil = nil, nil
+    QW.ShowLog(true)
+    stub.RunTimers()
+    T.eq(f:GetParent(), J.holder, "mouse again: back in its holder")
+    T.eq(f:IsVisible(), true)
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    _G.UpdateUIPanelPositions = nil
 end)
 
 T.test("journal: footer buttons sized by their words, Show on map never cut", function()
@@ -377,14 +425,14 @@ end)
 T.test("journal: Show on map turns the map out of combat, only pings in a fight", function()
     local J = load()
     local f = open(J)
-    row(f, 1):Click()
+    row(f, 1):Click()   -- opening the page turns it once
     foot(f)[1]:Click()
-    T.eq(#QW.Calls("map"), 1)
-    T.deq(QW.Calls("ping"), { 1 })
+    T.eq(#QW.Calls("map"), 2)
+    T.deq(QW.Calls("ping"), { 1, 1 })
     stub.EnterCombat()
     foot(f)[1]:Click()
-    T.eq(#QW.Calls("map"), 1, "the map isn't turned in a fight")
-    T.deq(QW.Calls("ping"), { 1, 1 })
+    T.eq(#QW.Calls("map"), 2, "the map isn't turned in a fight")
+    T.deq(QW.Calls("ping"), { 1, 1, 1 })
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
@@ -950,6 +998,33 @@ T.test("journal on a controller: X tracks or untracks the quest on the row or pa
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
+-- The map's own Y in its quest log opens its header menu on whatever button the
+-- D-pad stands on (WorldMapMixin:OpenQuestOptions), and on Daylight UI's zone
+-- heading that menu had no zone: Track all and Untrack all did nothing.
+T.test("journal on a controller: Y on a zone heading opens its Track all / Untrack all menu", function()
+    local function padOn()
+        _G.GamepadMode = { FrameControlsManager = { FrameShown = function() end, FrameHidden = function() end,
+            HandlePopupShown = function() end, HandlePopupHide = function() end } }
+        _G.InputUtil = { IsGamepadUIEnabled = function() return true end }
+    end
+    local J = load(nil, { before = padOn })
+    local at
+    _G.SmartNavigation = { GetCurrentButton = function() return at end }
+    local f = open(J)
+    for _, p in ipairs(f.list.stack.pieces) do
+        if p.zone == "Elwynn Forest" and not p.quest then at = p end
+    end
+    T.truthy(at, "the zone's heading")
+    stub.RunTimers()
+    T.truthy(stub.overrides.PAD4, "Y on a zone heading is Daylight UI's")
+    _G[stub.overrides.PAD4.click]:Click()
+    T.eq(DaylightUI.Widgets.menuOwner, at, "the zone menu, on the heading")
+    QW.ShowLog(false)
+    stub.RunTimers()
+    _G.GamepadMode, _G.InputUtil, _G.SmartNavigation = nil, nil, nil
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
 -- The game's rule, taught here: in its quest log the world map's controller
 -- footer binds D-pad left to "World Map" (Blizzard_WorldMap.lua, questLogFooter's
 -- focusMap, GAMEPAD_DPAD_LEFT), so its cursor never moves left inside the panel.
@@ -1056,3 +1131,79 @@ T.test("journal on a controller: lighting a quest in a fight builds the ring and
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
+
+-- Game-behavior audit (QuestMapFrame.lua).
+
+-- QuestMapQuestOptions_ShareQuest plays the log's open sound.
+T.test("journal: Share plays the game's sound", function()
+    local J = load()
+    local f = open(J)
+    stub.SetGroup(true)
+    row(f, 3):Click()
+    foot(f)[3]:Click()
+    T.eq(#QW.Calls("share"), 1)
+    T.truthy(#QW.Calls("sound") > 0 and QW.Calls("sound")[#QW.Calls("sound")] == SOUNDKIT.IG_QUEST_LOG_OPEN, "IG_QUEST_LOG_OPEN")
+end)
+
+-- QuestMapFrame_ShowQuestDetails turns the map to the quest and pings it;
+-- going back puts the map where it was (returnMapID).
+T.test("journal: opening a quest turns the map to it, going back returns it", function()
+    local J = load()
+    local f = open(J)
+    T.eq(WorldMapFrame:GetMapID(), 37)
+    row(f, 1):Click()
+    T.deq(QW.Calls("map"), { 52 }, "the quest's map")
+    T.deq(QW.Calls("ping"), { 1 })
+    J.ShowQuest(3)   -- another quest from its page: the map it came from stays the way back
+    J.ShowList()
+    T.eq(QW.Calls("map")[#QW.Calls("map")], 37, "back where it was")
+    -- In a fight the map can't be turned: only the ping.
+    stub.EnterCombat()
+    local n = #QW.Calls("map")
+    row(f, 1):Click()
+    T.eq(#QW.Calls("map"), n, "no turn in a fight")
+    J.ShowList()
+    T.eq(#QW.Calls("map"), n, "nor back")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- QuestMapFrame_UpdateSuperTrackedQuest: picking another quest as the focus (its
+-- map pin) while a page is open leaves that page. Daylight UI's journal opens the
+-- newly focused quest's page.
+T.test("journal: focusing another quest while a page is open turns to its page", function()
+    local J = load()
+    local f = open(J)
+    row(f, 1):Click()
+    C_SuperTrack.SetSuperTrackedQuestID(3)
+    stub.FireEvent("SUPER_TRACKING_CHANGED"); stub.RunTimers()
+    T.eq(f.quest:IsShown(), true)
+    T.eq(J.S.quest, 3, "its page")
+    C_SuperTrack.SetSuperTrackedQuestID(0)
+    stub.FireEvent("SUPER_TRACKING_CHANGED"); stub.RunTimers()
+    T.eq(J.S.quest, 3, "clearing the focus leaves the page alone")
+    J.ShowList()
+    C_SuperTrack.SetSuperTrackedQuestID(1)
+    stub.FireEvent("SUPER_TRACKING_CHANGED"); stub.RunTimers()
+    T.eq(f.quest:IsShown(), false, "on the list nothing opens")
+end)
+
+T.test("journal: a zone opening lifts its quests in, the chevron turns, the zones below glide", function()
+    local J = load()
+    local f = open(J)
+    local zone = shown(f.list.stack.pieces, "zone")[1]
+    zone:Click()   -- folded
+    local Feel = DaylightUI.Win.Feel
+    for _ = 1, 40 do
+        if Feel.Driver() then stub.RunOnUpdate(Feel.Driver(), 0.02) end
+        if DaylightUI.Motion.Driver() then stub.RunOnUpdate(DaylightUI.Motion.Driver(), 0.02) end
+    end
+    zone = shown(f.list.stack.pieces, "zone")[1]
+    zone:Click()   -- open again
+    local quests = shown(f.list.stack.pieces, "quest")
+    local fresh = 0
+    for _, q in ipairs(quests) do if q:GetAlpha() == 0 and Feel.Moving(q) then fresh = fresh + 1 end end
+    T.truthy(fresh > 0, "the zone's quests lift in")
+    T.truthy(zone.chevKey and zone.chevAt == 0, "the chevron turns back open")
+    local zones = shown(f.list.stack.pieces, "zone")
+    T.truthy(#zones < 2 or zones[2].glideKey ~= nil, "the next zone glides to its spot")
+end)

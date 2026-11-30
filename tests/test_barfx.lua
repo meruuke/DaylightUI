@@ -556,3 +556,152 @@ T.test("a texture picked while Flow runs shows on the bar at once", function()
     for _, r in ipairs(lights(bar)) do if r:GetTexture() == glass then found = true end end
     T.truthy(found, "and Flow's layers wear it")
 end)
+
+-- A player's report: Embers stayed the same orange whatever color was picked,
+-- "Same color as the bar" too. Its art is drawn orange, so a tint alone can't
+-- change it: it wears the art without color and the picked color tints it.
+T.test("Embers takes the picked colors, like Comet", function()
+    local function sheetColor(colors)
+        local cfg = { style = "embers", colors = colors, colorA = { 0.1, 0.3, 1 }, colorB = { 0.1, 0.3, 1 } }
+        local DUI, bar, _, read = setup(cfg)
+        DUI.BarFx.Track(bar, "health", nil, "player", nil, read)
+        local sheet = sheetOf(bar)
+        local r, g, b = sheet:GetVertexColor()
+        return sheet, r, g, b
+    end
+    local sheet, r, g, b = sheetColor("custom")
+    T.truthy(sheet:IsDesaturated(), "the art without its own orange")
+    T.truthy(b > r, "a blue pick lights blue: " .. r .. "," .. g .. "," .. b)
+    local _, r2, g2, b2 = sheetColor("bar")
+    T.truthy(math.abs(r2 - r) + math.abs(g2 - g) + math.abs(b2 - b) > 0.2, "the bar's own colors light it differently")
+end)
+
+-- Flip runs the animation the other way along the bar: Flow plays its rolling
+-- sheets backwards, through every restart (show, a repaint, a loading screen).
+T.test("Flip direction rolls Flow the other way, and keeps it through every restart", function()
+    local DUI, bar, cfg, read = setup({ style = "flow" })
+    local plays = {}
+    local make = bar.CreateAnimationGroup
+    bar.CreateAnimationGroup = function(self)
+        local g = make(self)
+        local play = g.Play
+        g.Play = function(me, reverse, ...)
+            plays[#plays + 1] = reverse == true
+            return play(me, reverse, ...)
+        end
+        return g
+    end
+    DUI.BarFx.Track(bar, "health", nil, "player", nil, read)
+    T.eq(plays[#plays], false, "forward unless flipped")
+    cfg.flip = true
+    DUI.BarFx.Apply(bar)
+    T.eq(plays[#plays], true, "flipped: played backwards")
+    local n = #plays
+    bar:Hide(); bar:Show()
+    T.truthy(#plays > n, "shown again, it starts over")
+    T.eq(plays[#plays], true, "still backwards after a show")
+    stub.FireEvent("LOADING_SCREEN_DISABLED")
+    stub.RunTimers()
+    T.eq(plays[#plays], true, "still backwards after a loading screen")
+    cfg.flip = false
+    DUI.BarFx.Apply(bar)
+    T.eq(plays[#plays], false, "unflipped: forward again")
+end)
+
+-- Flip mirrors the animation end to end: a flipped bar filling right draws
+-- each style exactly as an unflipped bar filling left does (the same art, on
+-- the same side of the fill, facing the same way), and plays it forwards.
+-- Flow and Tide lie over the whole fill, so they are checked above and below.
+local function drawnAs(bar)
+    local out = {}
+    for _, r in ipairs({ bar:GetRegions() }) do
+        if r:GetObjectType() == "Texture" and r:IsShown() and r ~= bar:GetStatusBarTexture() then
+            local point, rel, relPoint = r:GetPoint(1)
+            local coords = r.GetTexCoord and table.concat({ r:GetTexCoord() }, ",") or ""
+            out[#out + 1] = tostring(r:GetTexture()) .. " " .. tostring(point) .. ">" .. tostring(relPoint)
+                .. (rel == bar:GetStatusBarTexture() and " fill" or "") .. " " .. coords
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+T.test("Flip direction mirrors every animation, as on a bar filling the other way", function()
+    local styles = {}
+    do
+        local DUI = stub.Load({})
+        for _, k in ipairs(DUI.BarFx.ORDER) do
+            if k ~= "flow" and k ~= "tide" and k ~= "auto" and not DUI.BarFx.RETIRED[k] then styles[#styles + 1] = k end
+        end
+    end
+    T.truthy(#styles >= 8, "every style is checked")
+    for _, style in ipairs(styles) do
+        -- Flipped, filling right.
+        local DUI, bar, cfg, read = setup({ style = style, flip = true })
+        local back = false
+        local make = bar.CreateAnimationGroup
+        bar.CreateAnimationGroup = function(self, ...)
+            local g = make(self, ...)
+            local play = g.Play
+            g.Play = function(me, reverse, ...)
+                if reverse == true then back = true end
+                return play(me, reverse, ...)
+            end
+            return g
+        end
+        DUI.BarFx.Track(bar, "health", nil, "player", nil, read)
+        stub.RunTimers()
+        local flipped = drawnAs(bar)
+        T.eq(back, false, style .. ": mirrored art moves the mirrored way, so nothing plays backwards")
+        -- And back again (each setup loads a fresh game, so read this bar first).
+        cfg.flip = false
+        DUI.BarFx.Apply(bar)
+        stub.RunTimers()
+        local unflipped = drawnAs(bar)
+        -- Unflipped, filling left.
+        local DUI2, bar2, _, read2 = setup({ style = style })
+        bar2:SetReverseFill(true)
+        DUI2.Style.AngleFill(bar2, "left", 8)
+        DUI2.BarFx.Track(bar2, "health", nil, "player", nil, read2)
+        stub.RunTimers()
+        T.deq(flipped, drawnAs(bar2), style .. ": flipped looks like a bar filling the other way")
+        local DUI3, bar3, _, read3 = setup({ style = style })
+        DUI3.BarFx.Track(bar3, "health", nil, "player", nil, read3)
+        stub.RunTimers()
+        T.deq(unflipped, drawnAs(bar3), style .. ": unflipped, it is back to normal")
+    end
+end)
+
+T.test("an empty rage bar angled at both ends shows nothing of its end light", function()
+    -- The player's own power bar, angled at both ends and flipped, wearing
+    -- Embers: its fill already takes the clip at each end and its angled edge,
+    -- three masks, with no room left for the bar's rectangle. Seen in game: a
+    -- line stood at the end of an empty rage bar.
+    local DUI, ns = stub.Load({ module = true })
+    for k, v in pairs({ powerAt = "free", powerSlantBoth = true, powerSlantUnder = true, powerSlantUnderLeft = true,
+                        ["barFx.power.style"] = "embers" }) do
+        DUI:Set("UnitFrames", "player." .. k, v)
+    end
+    stub.RunTimers()
+    local f = ns.frames.player
+    local bar = f.power
+    T.eq(bar, f.freePower.set.power, "the bar on its own")
+    stub.units.player = { isPlayer = true, name = "Tester", class = "WARRIOR",
+        powerType = 1, powerToken = "RAGE", power = 0, maxPower = 100 }
+    ns.UF.UpdatePower(f, true)
+    T.eq(DUI.Style.GetSlant(f.freePower).side, "both", "angled at both ends")
+    T.eq(DUI.BarFx.StyleOf(bar), "embers")
+    local found = 0
+    for _, r in ipairs(lights(bar)) do
+        found = found + 1
+        local inside
+        for i = 1, r:GetNumMaskTextures() do
+            local m = r:GetMaskTexture(i)
+            local _, rel = m:GetPoint(1)
+            if rel == bar then inside = true end
+        end
+        T.truthy(inside, "each light is cut to the bar's rectangle, even with both ends angled")
+        T.truthy(r:GetNumMaskTextures() <= 3, "and never takes a fourth mask")
+    end
+    T.truthy(found > 0, "Embers' lights are there")
+end)

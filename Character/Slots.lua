@@ -487,6 +487,7 @@ function Slots.DoLend()
         end
     end
     Slots.lent = true
+    Slots.GuestsToUs()
 end
 
 function Slots.Return()
@@ -508,6 +509,7 @@ function Slots.Return()
     local fly = EquipmentFlyoutFrame
     if flyHome and type(fly) == "table" then fly:SetParent(flyHome) end
     flyHome = nil
+    Slots.GuestsHome()
     for _, h in pairs(Slots.frames) do h.button = nil end
     Slots.byButton = {}
     Slots.lent = false
@@ -558,6 +560,41 @@ function Slots.FlyoutToUs()
         fly:SetFrameStrata("HIGH")
     end
 end
+
+-- Other addons' pop-ups that hang off the game's character window and point at a
+-- slot: GearQuest Forever's upgrade bar (a right-click on a slot). Under the
+-- parked window they'd never be seen, so while the slots are lent here they live
+-- on this window, and go back with the slots.
+Slots.GUESTS = { "GearQuestSlotPopup" }
+local guestHome = {}
+
+function Slots.GuestsToUs()
+    local f = ns.window
+    if not (Slots.lent and f) then return end
+    for _, name in ipairs(Slots.GUESTS) do
+        local g = _G[name]
+        if type(g) == "table" and g.SetParent and g:GetParent() ~= f then
+            guestHome[g] = guestHome[g] or { parent = g:GetParent(), strata = g:GetFrameStrata() }
+            g:SetParent(f)
+            g:SetFrameStrata("HIGH")
+        end
+    end
+end
+
+function Slots.GuestsHome()
+    for g, home in pairs(guestHome) do
+        g:SetParent(home.parent)
+        if home.strata then g:SetFrameStrata(home.strata) end
+    end
+    guestHome = {}
+end
+
+-- The game's window closing would have hidden them along with it; this one
+-- closing only hides them with it, and they'd come back on the next opening.
+function Slots.GuestsClosed()
+    for g in pairs(guestHome) do g:Hide() end
+end
+DUI.On("CharacterWindowClosed", function() Slots.GuestsClosed() end)
 
 local hooked = false
 function Slots.Hook()
@@ -625,6 +662,18 @@ function Slots.Holding()
         local fits = id ~= nil and ((holding and can ~= nil and can(id) == true) or (test ~= nil and Slots.Fits(test, id)))
         h.glow:Ease(fits)
         dim(h, (holding or test ~= nil) and not fits)
+    end
+end
+
+-- An enchant landed on the gear in this slot (a slot id): its glow lights up and
+-- fades again, with the model's swell (Model.Swell).
+function Slots.Flash(slot)
+    for key, h in pairs(Slots.frames) do
+        if ns.Gear.SlotId(key) == slot and h:IsShown() then
+            h.glow:Ease(true)
+            local M = DUI.Motion
+            C_Timer.After(M.NORMAL, function() Slots.Holding() end)   -- back to what the cursor asks for
+        end
     end
 end
 

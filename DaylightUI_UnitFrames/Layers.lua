@@ -69,9 +69,9 @@ end
 -- stripe draw over it.
 local HEALTH = part("health", "Health bar", function(f) return f.health end,
     { glue = function(f)
-        local heals, absorbs, mood = f.heals, f.absorbs, happinessOf(f)
-        return { DUI.Style.GetShell(f), heals, heals and heals.wedge, absorbs, absorbs and absorbs.wedge,
-                 f.overshield, mood and mood.band }
+        local heals, others, absorbs, mood = f.heals, f.healsOther, f.absorbs, happinessOf(f)
+        return { DUI.Style.GetShell(f), heals, heals and heals.wedge, others, others and others.wedge,
+                 absorbs, absorbs and absorbs.wedge, f.healAbsorbs, f.overshield, mood and mood.band }
     end })
 local function power(unit)
     return part("power", "Power bar", function(f) return f.freePower and powerFree(unit) and f.freePower or f.power end,
@@ -134,7 +134,7 @@ local function swing()
     end, { ownLayer = true, free = function() return true end, mover = function() return "unitframes.swing" end })
 end
 local function druid()
-    return part("druid", "Druid bars", function(f) if not f.layerPreview then return _G.DaylightUIDruidBars end end,
+    return part("druid", "Druid form bars", function(f) if not f.layerPreview then return ns.DruidBars.Holder() end end,
         { free = function() return true end, mover = function() return ns.DruidBars.KEY end })
 end
 local THREAT = part("threat", "Threat %", function(f) return f.threatHolder end,

@@ -213,16 +213,30 @@ end
 function Rich.Hidden(tip)
     local s = state[tip]
     endPill(tip, s)
+    -- An owner refilling it under the mouse (a bag slot, five times a second):
+    -- it shows again at once, so the card stays as it is. Letting it go and
+    -- muting the game's lines again each time cost frames while hovering bags.
+    local kept = Panel.Get(tip)
+    if s and kept and kept:IsShown() and not kept.chrome and ns.TipGhost.Refilling(tip) then
+        s.dirty = s.dirty or s.data ~= nil
+        s.hiddenAt = GetTime()
+        return
+    end
     -- The data stays until the tooltip is cleared: an owner may fill it, hide
     -- it and show it again at once, and that show must build the card.
     -- A build already asked for (the game may clear a tooltip before hiding
     -- it) stays asked for.
+    local p = Panel.Get(tip)
     if s then
         s.dirty = s.dirty or s.data ~= nil
+        -- Kept for a show in the same frame (a refill), which brings the very
+        -- same card back rather than building it again.
+        s.cardUp = p ~= nil and p:IsShown() and not p.chrome
+        s.was = s.cardUp and { swept = s.swept, key = s.key, spell = s.spell, w = p.wantW, h = p.wantH } or nil
         s.lines, s.unit, s.world, s.swept, s.key, s.spell = nil, nil, nil, nil, nil, nil
         s.hiddenAt = GetTime()
     end
-    Panel.Release(Panel.Get(tip))
+    Panel.Release(p)
     ns.Tooltip.ShowShell(tip, true)
     showBar(tip, true)
 end
@@ -540,7 +554,8 @@ function Rich.Lines(p, n, lines, from, skip, ruled)
             elseif line.right then
                 -- A long left side wraps rather than being cut: the game's tooltip
                 -- can't wrap it, so this is where a long objective gets its room.
-                Panel.Row(p, line.left or "", line.right, valueColor(line), nil, nil, nil, true)
+                -- A right side too wide for that goes under it (Foreign.OwnRow).
+                ns.RichForeign.OwnRow(p, line.left or "", line.right, valueColor(line))
             elseif Rich.IsFlavor(line) then
                 Rich.Flavor(p, line)
             elseif hasCoin(line) then
@@ -676,10 +691,20 @@ function Rich.Build(tip)
     -- A refill with the very same lines as the card shows (an item's, every
     -- 0.2 s): nothing to build. Rebuilding made heaps of garbage and the game
     -- stalled to clear it. Never for a unit or a spell: their cards also show
-    -- things not in their lines (a target, a reaction, a cooldown).
-    if refill and not unit and kind ~= "spell" and not secret and kind == lastKind and p:IsShown() and not p.chrome
+    -- things not in their lines (a target, a reaction, a cooldown). A bag slot's
+    -- refill hides the tooltip and shows it again in one frame: the card it had
+    -- comes back as it was.
+    local back = not p:IsShown() and s.cardUp and s.hiddenAt == GetTime() and s.was
+    if refill and not unit and kind ~= "spell" and not secret and kind == lastKind and (p:IsShown() or back) and not p.chrome
         and Read.Same(s.seen, n, lines) then
         s.spell = lastSpell
+        if back then
+            s.swept, s.key, s.spell = back.swept, back.key, back.spell
+            p.wantW, p.wantH = back.w, back.h
+            s.was = nil
+            p:Show()
+            Tip.ShowShell(tip, false)
+        end
         s.lines = tip.NumLines and tip:NumLines() or 0
         if isSecret(s.lines) then s.lines = nil end
         Panel.Mute(p)

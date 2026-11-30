@@ -413,6 +413,9 @@ function Panel.Look(f, look, shell)
         elseif shell ~= nil then   -- a bar that can have its own look, now without it
             s.opts.borderPx, s.opts.cornerPx, s.opts.shadowPx = Panel.XP_BORDER, nil, nil
         end
+        -- Its own opacity, Border color and Shadow color, else the look's.
+        s.opts.borderAlpha = own and tonumber(own.borderAlpha) or nil
+        s.opts.colorsFrom = own
     end
 end
 
@@ -795,6 +798,10 @@ function Panel.Layout(db)
         local xpOnTop = db.xp.enabled and not xpDetached
         Panel.tabEdge = (side == "above" and not xpOnTop) and "TOP" or "BOTTOM"
     end
+    -- On the bottom edge the tab hangs below the panel, right where the quest
+    -- tracker's buttons and docked windows would sit. They start under it,
+    -- kept whether the tab shows now or not, so nothing jumps at a pull.
+    Panel.tabBelow = (Panel.tabEdge == "BOTTOM" and panelOn and not detached) and Panel.TAB[1] or 0
     Panel.PlaceArrow(0)
     arrow.icon:ClearAllPoints()
     if column then
@@ -953,6 +960,7 @@ function ns.Build(mod)
     DUI.SafeCall(ns.Windows.Upgrade, DUI.DB.Active())
     DUI.SafeCall(ns.UpgradeXPStops, DUI.DB.Active())
     Panel.Build(mod)
+    DUI.SafeCall(ns.MapTrack.Enable, mod)
     Panel.inCombat = InCombatLockdown()
     local list = {}   -- (one table, refilled: the fade asks often)
     DUI.Fade.Register{ key = "InfoPanel.panel", scope = "InfoPanel", path = "fade",
@@ -1121,6 +1129,7 @@ function ns.Refresh(mod)
     DUI.SafeCall(ns.MeterFrame.Sync, mod)
     DUI.SafeCall(ns.ThreatMeter.Apply, db.threat)
     DUI.SafeCall(ns.Minimap.Apply, db.map)
+    DUI.SafeCall(ns.MapTrack.Apply)
     DUI.SafeCall(ns.DataTexts.Apply, db.data)
     DUI.SafeCall(ns.DataBar.Apply, db)
     DUI.SafeCall(ns.Tracker.Apply, db.tracker)

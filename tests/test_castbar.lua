@@ -477,6 +477,7 @@ T.test("a cast bar of its own can angle its left end, its right end, or both", f
     local DUI, ns = stub.Load({ module = true })
     local Style = DaylightUI.Style
     DUI:Set("UnitFrames", "targetCastbar.at", "below")
+    DUI:Set("UnitFrames", "targetCastbar.fitFrame", false)   -- at the frame's width it takes the frame's ends
     DUI:Set("UnitFrames", "targetCastbar.slantLeft", true)
     DUI:Set("UnitFrames", "targetCastbar.showIcon", true)
     stub.RunTimers()
@@ -519,6 +520,30 @@ T.test("with the spell icon on, the fill starts past the icon, never under it", 
     T.near(bx, -by, 0.01, "no icon: the fill runs the whole bar, inside the border")
 end)
 
+-- Seen in game: a centered spell name on the target's bar sat well right of
+-- the middle, since the icon's width was counted twice on the left.
+T.test("with the spell icon on, a centered spell name sits in the middle of the whole bar", function()
+    local DUI, ns = stub.Load({ module = true })
+    DUI:Set("UnitFrames", "targetCastbar.at", "below")
+    DUI:Set("UnitFrames", "targetCastbar.spell.pos", "center")
+    DUI:Set("UnitFrames", "targetCastbar.time.pos", "center")
+    stub.RunTimers()
+    local h = ns.targetCastbarFree
+    T.truthy(h.icon:IsShown(), "the icon shows")
+    local _, _, _, bx = h.bar:GetPoint(1)
+    local _, _, _, bx2 = h.bar:GetPoint(2)
+    local _, _, _, lx = h.text:GetPoint(1)
+    local _, _, _, rx = h.text:GetPoint(2)
+    T.near(bx + lx, -(bx2 + rx), 0.01, "as much room on each side, measured from the bar's own ends")
+    local _, _, _, tx = h.time:GetPoint(1)
+    T.near(tx, (-bx2 - bx) / 2, 0.01, "the time too, at the whole bar's middle")
+    -- On the left, the name starts just past the icon, not an icon's width past it.
+    DUI:Set("UnitFrames", "targetCastbar.spell.pos", "left")
+    stub.RunTimers()
+    local _, _, _, lx2 = h.text:GetPoint(1)
+    T.near(lx2, ns.CastBar.PAD, 0.01)
+end)
+
 T.test("a cast bar of its own can flip each angled end on its own", function()
     local DUI, ns = stub.Load({ module = true })
     local Style = DaylightUI.Style
@@ -541,6 +566,7 @@ T.test("a cast bar of its own can flip each angled end on its own", function()
     stub.RunTimers()
     T.eq(Style.GetSlant(h).under, "right", "a flip on an end that isn't angled does nothing")
     DUI:Set("UnitFrames", "targetCastbar.at", "below")
+    DUI:Set("UnitFrames", "targetCastbar.fitFrame", false)
     DUI:Set("UnitFrames", "targetCastbar.slantLeft", true)
     DUI:Set("UnitFrames", "targetCastbar.slantUnderLeft", true)
     stub.RunTimers()
@@ -693,12 +719,15 @@ T.test("the target's cast bar can sit above or below its frame, centered, with a
     T.eq(x, 0); T.truthy(y > 0)
     T.truthy(ns.auras.aboveLift >= h:GetHeight(), "the debuffs above move out past it")
     DUI:Set("UnitFrames", "targetCastbar.at", "below")
+    stub.RunTimers()
+    -- Centered under the frame's slanted bottom, not its box.
+    local _, _, _, x0 = h:GetPoint(1)
     DUI:Set("UnitFrames", "targetCastbar.x", 10)
     DUI:Set("UnitFrames", "targetCastbar.y", 5)
     stub.RunTimers()
     local p2, rel2, rp2, x2, y2 = h:GetPoint(1)
     T.eq(p2, "TOP"); T.eq(rel2, target); T.eq(rp2, "BOTTOM")
-    T.eq(x2, 10); T.eq(y2, -ns.CastBar.AT_GAP + 5, "nudged")
+    T.near(x2 - x0, 10, 0.6, "nudged sideways"); T.eq(y2, -ns.CastBar.AT_GAP + 5, "nudged")
     T.truthy(ns.auras.buffDrop >= h:GetHeight(), "the buffs below move out past it")
     stub.units.target = { name = "Mob", cast = { name = "Fireball", notInterruptible = false, duration = stub.Duration(1) } }
     stub.FireEvent("UNIT_SPELLCAST_START", "target")
@@ -981,18 +1010,60 @@ T.test("above or below its frame the target's cast bar is as wide as the frame, 
     local h, target = ns.targetCastbarFree, ns.frames.target
     DUI:Set("UnitFrames", "targetCastbar.at", "below")
     stub.RunTimers()
-    T.near(h:GetWidth() * h:GetEffectiveScale(), target:GetWidth() * target:GetEffectiveScale(), 1, "the frame's width")
+    -- The frame's width, less how far its slanted ends have come in by the bar's top.
+    local function want()
+        local fH = target:GetHeight()
+        local k = (target.endCut or target.cut or 0) / fH
+        local depth = fH + (ns.CastBar.AT_GAP + (target.foot or 0)) * h:GetEffectiveScale() / target:GetEffectiveScale()
+        local n = 0
+        for _, side in ipairs({ "left", "right" }) do
+            if ns.UF.HasEnd(target.ends, side) and not ns.UF.FlipAt(target, side) then n = n + 1 end
+        end
+        return (target:GetWidth() - n * k * depth) * target:GetEffectiveScale()
+    end
+    T.near(h:GetWidth() * h:GetEffectiveScale(), want(), 1, "the frame's width")
     DUI:Set("UnitFrames", "target.width", 220)
     stub.RunTimers()
-    T.near(h:GetWidth() * h:GetEffectiveScale(), target:GetWidth() * target:GetEffectiveScale(), 1, "follows a wider frame")
+    T.near(h:GetWidth() * h:GetEffectiveScale(), want(), 1, "follows a wider frame")
     DUI:Set("UnitFrames", "targetCastbar.fitFrame", false)
     DUI:Set("UnitFrames", "targetCastbar.width", 300)
     stub.RunTimers()
     T.near(h:GetWidth(), 300, 1, "its own width when switched off")
+    DUI:Set("UnitFrames", "targetCastbar.fitFrame", true)
     -- A player who had set a width of their own keeps it.
     local uf = { targetCastbar = { width = 260 }, focusCastbar = {} }
     ns.UPGRADE_STEPS[14](uf)
     T.eq(uf.targetCastbar.fitFrame, false); T.eq(uf.focusCastbar.fitFrame, nil)
+end)
+
+-- A player's report: below the target frame, at its width, the bar stayed
+-- square while the frame's ends leaned.
+T.test("above or below its frame at the frame's width, the target's cast bar leans like the frame", function()
+    local DUI, ns = stub.Load({ module = true })
+    local Style = DaylightUI.Style
+    DUI:Set("UnitFrames", "target.portrait", "none")
+    DUI:Set("UnitFrames", "target.slantOuter", true)
+    DUI:Set("UnitFrames", "target.slantUnderOuter", true)
+    DUI:Set("UnitFrames", "targetCastbar.at", "below")
+    stub.RunTimers()
+    local h, target = ns.targetCastbarFree, ns.frames.target
+    local sl = Style.GetSlant(h)
+    T.eq(target.ends, "both", "the frame leans at both ends")
+    T.eq(sl.side, target.ends, "the bar's ends are the frame's")
+    T.eq(sl.under, target.under, "flipped the same way")
+    local fs = Style.GetSlant(target)
+    T.near(sl.cut / h:GetHeight(), (target.endCut or target.cut) / target:GetHeight(), 0.02, "at the frame's slope")
+    -- Its own width keeps its own ends.
+    DUI:Set("UnitFrames", "targetCastbar.fitFrame", false)
+    stub.RunTimers()
+    T.isnil(Style.GetSlant(h).side, "straight, its own ends' default")
+    T.truthy(fs, "the frame has a slant")
+    -- The focus's the same way.
+    DUI:Set("UnitFrames", "focus.portrait", "none")
+    DUI:Set("UnitFrames", "focus.slantOuter", true)
+    DUI:Set("UnitFrames", "focusCastbar.at", "above")
+    stub.RunTimers()
+    T.eq(Style.GetSlant(ns.focusCastbarFree).side, ns.frames.focus.ends, "the focus's bar leans like its frame")
 end)
 
 -- A batch of crafts (50 bandages) gets one bar for the whole batch, counting, and
@@ -1137,6 +1208,17 @@ T.test("the player's cast bar and swing timer take their own border, and can sli
     for _, row in ipairs(ns.swing.rows) do
         T.eq(Style.GetShell(row).opts.borderPx, 2, "every swing bar's own border")
     end
+    -- The target's, focus's and party's bars of their own take one too.
+    DUI:Set("UnitFrames", "targetCastbar.at", "below")
+    DUI:Set("UnitFrames", "targetCastbar.shell.own", true)
+    DUI:Set("UnitFrames", "targetCastbar.shell.borderPx", 1)
+    DUI:Set("UnitFrames", "focusCastbar.at", "free")
+    DUI:Set("UnitFrames", "focusCastbar.shell.own", true)
+    DUI:Set("UnitFrames", "focusCastbar.shell.borderPx", 4)
+    stub.RunTimers()
+    T.eq(Style.GetShell(ns.targetCastbarFree).opts.borderPx, 1, "the target's own border")
+    T.eq(Style.GetShell(ns.focusCastbarFree).opts.borderPx, 4, "the focus's own border")
+    T.eq(ns.DEFAULTS.partyCastbar.shell.own, false, "the party's bars have one too, off by default")
     -- Hung under the frame by default, or under the power bar on its own.
     T.eq(h.under, ns.frames.player)
     DUI:Set("UnitFrames", "player.powerAt", "free")
@@ -1561,9 +1643,190 @@ T.test("bar ends: a cast bar's end menus write its switches, each end on its own
     T.falsy(rows["Your cast bar flip right end"], "no flip switches left")
     -- The target's bar above the frame: \--/ is the left end usual, the right end usual.
     DUI:Set("UnitFrames", "targetCastbar.at", "above")
+    DUI:Set("UnitFrames", "targetCastbar.fitFrame", false)   -- at the frame's width it wears the frame's ends
     set("Target cast bar left end", "slash")
     set("Target cast bar right end", "backslash")
     stub.RunTimers()
     local sl = DUI.Style.GetSlant(ns.targetCastbarFree)
     T.eq(sl.side, "both"); T.eq(sl.under, "both", "/--\\")
+end)
+
+-- A cast bar under its frame leans like the frame until it's given its own angle.
+T.test("under its frame a cast bar can lean at its own angle", function()
+    local DUI, ns = stub.Load({ module = true })
+    local Style = DaylightUI.Style
+    stub.RunTimers()
+    local function set(k, v) DUI:Set("UnitFrames", k, v); stub.RunTimers() end
+    local function hungSlope(h) return Style.GetSlant(h).cut / h.column.ref.height end
+    local h, pf = ns.playerCastbar, ns.frames.player
+    T.truthy(h.column, "yours hangs under the frame by default")
+    local frameK = pf.endCut / pf:GetHeight()
+    T.near(hungSlope(h), frameK, 0.001, "it follows the frame's angle")
+    set("playerCastbar.lean", 0.8)
+    T.near(hungSlope(h), frameK, 0.001, "a lean without its switch is ignored")
+    -- Its own angle makes it a box of its own, cut over its own height.
+    local function ownCut(b) return DaylightUI.Pixel.Snap(b, b.column.height * b.column.own.k) end
+    set("playerCastbar.ownAngle", true)
+    T.eq(h.column.own.k, 0.8)
+    T.eq(Style.GetSlant(h).cut, ownCut(h), "its own angle under the frame")
+    -- The target's, sliding out under its frame, with an angled end of its own.
+    set("targetCastbar.at", "slide")
+    set("targetCastbar.slantLeft", true)
+    set("targetCastbar.ownAngle", true)
+    set("targetCastbar.lean", 0.7)
+    local t = ns.targetCastbarFree
+    T.truthy(t.column, "the target's slides out under its frame")
+    T.eq(t.column.own.k, 0.7)
+    T.eq(Style.GetSlant(t).cut, ownCut(t), "the target's own angle under the frame")
+    -- Below the frame, matching it.
+    set("targetCastbar.at", "below")
+    set("targetCastbar.fitFrame", true)
+    set("targetCastbar.lean", 0.5)
+    T.isnil(t.column)
+    T.eq(Style.GetSlant(t).cut, DaylightUI.Pixel.Snap(t, t:GetHeight() * 0.5), "matching the frame, at its own angle")
+    set("targetCastbar.ownAngle", false)
+    local tf = ns.frames.target
+    T.eq(Style.GetSlant(t).cut, DaylightUI.Pixel.Snap(t, t:GetHeight() * tf.endCut / tf:GetHeight()), "following, the frame's angle")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- With its own angle on, a cast bar under its frame takes its own end menus
+-- too; following, it keeps the frame's ends.
+T.test("under its frame a cast bar with its own angle takes its own ends", function()
+    local DUI, ns = stub.Load({ module = true })
+    local Style = DaylightUI.Style
+    stub.RunTimers()
+    local function set(k, v) DUI:Set("UnitFrames", k, v); stub.RunTimers() end
+    local h = ns.playerCastbar
+    T.truthy(h.column, "yours hangs under the frame")
+    local before = Style.GetSlant(h).side
+    set("playerCastbar.slantLeft", true)
+    T.eq(Style.GetSlant(h).side, before, "following, its own end menus change nothing")
+    set("playerCastbar.ownAngle", true)
+    T.eq(Style.GetSlant(h).side, "both", "its own: both ends angled")
+    set("playerCastbar.slantUnderLeft", true)
+    T.eq(Style.GetSlant(h).under, "left", "its own left end flips")
+    set("playerCastbar.slant", false)
+    set("playerCastbar.slantLeft", false)
+    local sl = Style.GetSlant(h)
+    T.truthy(not sl or not sl.side or sl.cut == 0, "both straight: square")
+    -- The target's, matching its frame below it, and sliding out under it.
+    set("targetCastbar.at", "below")
+    set("targetCastbar.fitFrame", true)
+    set("targetCastbar.ownAngle", true)
+    set("targetCastbar.slant", true)
+    set("targetCastbar.slantLeft", true)
+    T.eq(Style.GetSlant(ns.targetCastbarFree).side, "both", "matching the frame, its own ends")
+    set("targetCastbar.at", "slide")
+    T.eq(Style.GetSlant(ns.targetCastbarFree).side, "both", "sliding out, its own ends")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- With its own angle a cast bar under its frame is a box of its own, so it
+-- must start under the frame's angled bottom corners, not out at the frame's
+-- top corners where the bar would stick out past the frame's edge.
+T.test("a cast bar of its own shape fits under its frame's angled ends", function()
+    local DUI, ns = stub.Load({ module = true })
+    stub.RunTimers()
+    local function set(k, v) DUI:Set("UnitFrames", k, v); stub.RunTimers() end
+    set("player.portrait", "none")
+    set("player.slantOuter", true)
+    set("playerCastbar.ownAngle", true)
+    set("playerCastbar.lean", 0.5)
+    set("playerCastbar.slantLeft", true)
+    local h, f = ns.playerCastbar, ns.frames.player
+    T.truthy(h.column and h.column.own, "hung, its own shape")
+    T.eq(f.ends, "both", "the frame has both ends angled")
+    local k = (f.endCut or f.cut) / f:GetHeight()
+    local depth = f:GetHeight() - h.column.lift
+    local inset = k * depth
+    T.truthy(inset > 1, "the frame's ends cut in")
+    local _, rel, _, x = h:GetPoint(1)
+    T.eq(rel, f)
+    T.near(x, inset, 0.6, "its left starts under the frame's edge")
+    T.near(h:GetWidth(), f:GetWidth() - 2 * inset, 0.6, "its right ends under the frame's edge")
+    -- The swing bars hung under it take the same box.
+    set("swing.enabled", true)
+    local sw = ns.swing
+    T.truthy(type(sw) == "table" and sw.column, "the swing bars hang under it")
+    T.near(sw:GetWidth(), h:GetWidth(), 0.6, "the swing bars are as wide as it")
+    -- Below the frame, matching it, the target's fits under its bottom corners too.
+    set("target.portrait", "none")
+    set("target.slantOuter", true)
+    set("targetCastbar.at", "below")
+    set("targetCastbar.fitFrame", true)
+    set("targetCastbar.ownAngle", true)
+    set("targetCastbar.lean", 0.5)
+    local t, tf = ns.targetCastbarFree, ns.frames.target
+    T.eq(tf.ends, "both", "the target frame has both ends angled")
+    local tc = tf.endCut or tf.cut
+    T.near(t:GetWidth(), tf:GetWidth() - 2 * tc, 1.1, "as wide as the frame's bottom")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- Seen in game: under the player frame the bar's angled end carries on the
+-- frame's slope, so this far down it sits well inside the bar. The fill still
+-- ran to the bar's border, its last stretch filled out of sight behind the
+-- angle, and the bar looked full with a good part of the cast still to go.
+T.test("a full cast bar under its frame ends at the angled edge", function()
+    local DUI, ns = stub.Load({ module = true })
+    stub.RunTimers()
+    local function set(k, v) DUI:Set("UnitFrames", k, v); stub.RunTimers() end
+    local h, f = ns.playerCastbar, ns.frames.player
+    local function check(label)
+        local c = h.column
+        T.truthy(c and not c.own, label .. ": hung, following the frame's angle")
+        local sl = DaylightUI.Style.GetSlant(h)
+        T.truthy(sl and sl.ref and (sl.side == "right" or sl.side == "both"), label .. ": its right end is angled")
+        local k = sl.cut / sl.ref.height
+        local B = c.T
+        local drop = c.height * (1 - h.slide.p)
+        -- Where the edge's inner line is at the fill's top, in from the bar's right.
+        local top = c.fH - c.lift - drop + B
+        local want = B * math.sqrt(1 + k * k) + k * top
+        T.truthy(want - B > 2, label .. ": the edge is well inside the bar")
+        local _, _, _, x = h.bar:GetPoint(2)
+        T.near(-x, want, 0.01, label .. ": a full fill ends at the edge, not behind it")
+    end
+    check("default")
+    -- Sliding out under the frame the edge moves; the fill follows it.
+    h.slide:Jump(0.5)
+    ns.CastBar.Hang(h)
+    check("half out")
+    h.slide:Jump(1)
+    ns.CastBar.Hang(h)
+    set("playerCastbar.height", 40)
+    check("a taller bar")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- Seen in game: below its frame and as wide as it, the target's bar wears the
+-- frame's angled end, but started out at the frame's top corner. Hanging lower
+-- than the frame's bottom, its slant sat well outside the frame's edge, so the
+-- bar stuck out past the frame. It now starts where the frame's slant carries
+-- on to at the bar's top, so the two read as one line.
+T.test("a cast bar below its frame carries on the frame's angled edge", function()
+    local DUI, ns = stub.Load({ module = true })
+    stub.RunTimers()
+    local function set(k, v) DUI:Set("UnitFrames", k, v); stub.RunTimers() end
+    set("target.portrait", "none")
+    set("target.slantOuter", true)
+    set("targetCastbar.at", "below")
+    set("targetCastbar.fitFrame", true)
+    set("targetCastbar.ownAngle", false)
+    local t, tf = ns.targetCastbarFree, ns.frames.target
+    T.isnil(t.column, "below, not hung")
+    local fH = tf:GetHeight()
+    local k = (tf.endCut or tf.cut) / fH
+    local depth = fH + ns.CastBar.AT_GAP + (tf.foot or 0)
+    local function inset(side)
+        if not ns.UF.HasEnd(tf.ends, side) or ns.UF.FlipAt(tf, side) then return 0 end
+        return k * depth
+    end
+    local l, r = inset("left"), inset("right")
+    T.truthy(l + r > 5, "the frame's ends cut in by the bar's top")
+    T.near(t:GetWidth(), tf:GetWidth() - l - r, 1.1, "no wider than the frame's slant at its top")
+    local _, _, _, x = t:GetPoint(1)
+    T.near(x, (l - r) / 2, 0.6, "shifted to sit under the frame")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

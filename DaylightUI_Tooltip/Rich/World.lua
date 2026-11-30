@@ -268,6 +268,35 @@ function World.LevelText(unit, text)
     return text
 end
 
+-- The level the game's own level line says ("Level 12"), for a corpse: the
+-- client reads a dead creature's UnitLevel as unknown (the card showed "??")
+-- while its tooltip still names the level.
+function World.LineLevel(lines, own)
+    local Bare, W = ns.Rich.Bare, World.Words()
+    local pattern = "^" .. DUI.GamePattern(W.level)
+    for i = 2, own do
+        local t = lines[i] and lines[i].left
+        local rest = type(t) == "string" and Bare(t):match(pattern)
+        local level = rest and rest:match("^(%d+)")
+        if level then return level end
+    end
+    return nil
+end
+
+-- Whether the creature is dead: by the unit, or by the game's own "Corpse"
+-- line when the unit's token reads nothing.
+function World.IsCorpse(unit, lines, own)
+    if plain(UnitIsDead(unit)) == true then return true end
+    local word = type(CORPSE) == "string" and CORPSE ~= "" and CORPSE or nil
+    if not word then return false end
+    local Bare = ns.Rich.Bare
+    for i = 2, own do
+        local t = lines[i] and lines[i].left
+        if type(t) == "string" and not isSecret(t) and Bare(t) == word then return true end
+    end
+    return false
+end
+
 -- Sorts a creature's own lines (2 to own): the level line is the header's,
 -- a "Skinnable" line a tag in the color the game gave it, a line before the
 -- level its title ("Innkeeper"), any other a fact.
@@ -374,6 +403,14 @@ function World.Mob(p, tip, unit, data, n, lines, light)
     local Panel, Rich = ns.RichPanel, ns.Rich
     local own = ownCount(data, n)
     local level, levelColor = World.Level(unit)
+    -- The unit can't say its level (a corpse) while the game's own line still
+    -- names it: the line wins. A skull level's line says "??" and stays.
+    if n > 0 and (level == nil or (level == "??" and World.IsCorpse(unit, lines, own))) then
+        local said = World.LineLevel(lines, own)
+        if said then level, levelColor = said, World.Ink(DUI.LevelColor(nil, tonumber(said))) end
+    end
+    -- Dim on a corpse: there's nothing left to fight.
+    if level and level ~= "??" and n > 0 and World.IsCorpse(unit, lines, own) then levelColor = Style.INK.OFF end
     local r = World.ReadMob(lines, own, level)
     -- No lines (the game hid them): its name from the unit, maybe secret.
     if n == 0 then r.title = DUI.UnitName(unit, "tooltip") or "" end

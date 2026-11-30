@@ -607,6 +607,25 @@ T.test("tabs: a jump, a search result and reopening the page pick the right tab"
     T.truthy(P.Tabs():IsShown())
 end)
 
+-- The nameplates' sample is the same on every page, so a click on its level
+-- or buffs points at settings kept on another of the module's pages.
+T.test("jump: a sample's piece whose settings sit on another page of the module opens that page", function()
+    local DUI = stub.Load()
+    tabPage(DUI)
+    DUI.Options.RegisterPage({ id = "test.other", section = "Test", label = "Other", scope = "Test",
+        defaults = { e = true }, groups = {
+            { label = "Level", items = { { type = "toggle", key = "e", label = "E", desc = "E." } } },
+        } })
+    local P = DUI.OptionsPanel
+    P.Show("test.tabs")
+    local lit = P.JumpTo({ "e" })
+    T.eq(P.Current(), "test.other", "the page with the setting opened")
+    T.eq(#lit, 1, "its row lit")
+    P.Show("test.tabs")
+    P.JumpTo({ "nowhere" })
+    T.eq(P.Current(), "test.tabs", "a key no page has stays put")
+end)
+
 -- Lock after Unlock put the window back through Panel.Show, which opens a
 -- page on its first tab: the scroll spot of tab 3 landed on tab 1.
 T.test("tabs: locking again puts the window back on the tab and scroll spot you left", function()
@@ -730,6 +749,11 @@ T.test("picker card: a Settings for row, only the picked thing's rows show", fun
     picker.item.set("2")
     P.Refresh()
     T.truthy(row2:IsShown())
+    -- the row going away fades first, then hides
+    for _ = 1, 60 do
+        local d = DUI.Win.Feel.Driver()
+        if d then stub.RunOnUpdate(d, 1 / 60) end
+    end
     T.falsy(row1:IsShown())
     -- A jump to square 3's row picks square 3.
     local lit = P.JumpTo({ "s3.on" })

@@ -53,6 +53,53 @@ T.test("procs: a proc shows its flare in a fight and hides it when the spell is 
     T.truthy(ns.Flares.Shown("overpower"), "back once the cooldown is over and it's still usable")
 end)
 
+-- On Forever the game says Overpower can't be used outside Battle Stance, even
+-- right after a dodge, so a warrior in Defensive or Berserker Stance never saw
+-- the flare that would tell them to swap.
+T.test("procs: Overpower lights up after the target dodges, in any stance", function()
+    local stance = 3
+    local spells = { 2457, 71, 2458 }
+    local ns = load("WARRIOR", { OVERPOWER }, function()
+        _G.GetNumShapeshiftForms = function() return #spells end
+        _G.GetShapeshiftFormInfo = function(i) return 132349 + i, stance == i, true, spells[i] end
+    end)
+    stub.EnterCombat()
+    usable(OVERPOWER, false)
+    step()
+    T.falsy(ns.Flares.Shown("overpower"), "no dodge yet")
+    stub.FireEvent("UNIT_COMBAT", "target", "WOUND", "", stub.Secret(40), 1)
+    step()
+    T.falsy(ns.Flares.Shown("overpower"), "a hit isn't a dodge")
+    stub.FireEvent("UNIT_COMBAT", "target", "DODGE", "", 0, 1)
+    step()
+    T.truthy(ns.Flares.Shown("overpower"), "dodged in Berserker Stance: lit at once")
+    T.near(ns.Flares.live.overpower.info.left, 5, 0.05, "the window counts from the dodge")
+    step(4)
+    T.truthy(ns.Flares.Shown("overpower"), "still inside the 5 s")
+    step(1.1); step(0.4)
+    T.falsy(ns.Flares.Shown("overpower"), "the window ran out")
+    -- A new target: the dodge was the old one's.
+    stub.FireEvent("UNIT_COMBAT", "target", "DODGE", "", 0, 1); step()
+    T.truthy(ns.Flares.Shown("overpower"))
+    stub.FireEvent("PLAYER_TARGET_CHANGED"); step(); step(0.4)
+    T.falsy(ns.Flares.Shown("overpower"), "another target: gone")
+    -- Cast it: spent, and the old dodge doesn't bring it back after its cooldown.
+    stub.FireEvent("UNIT_COMBAT", "target", "DODGE", "", 0, 1); step()
+    T.truthy(ns.Flares.Shown("overpower"))
+    cast(OVERPOWER); step()
+    T.falsy(ns.Flares.Shown("overpower"), "used: gone")
+    step(5.1)
+    T.falsy(ns.Flares.Shown("overpower"), "the dodge was spent")
+    -- In Battle Stance the game knows whose dodge it was: its answer stands.
+    stance = 1
+    stub.FireEvent("UPDATE_SHAPESHIFT_FORM")
+    stub.FireEvent("UNIT_COMBAT", "target", "DODGE", "", 0, 1); step()
+    T.falsy(ns.Flares.Shown("overpower"), "Battle Stance, the game says no: someone else's dodge")
+    usable(OVERPOWER, true)
+    stub.FireEvent("SPELL_UPDATE_USABLE"); step()
+    T.truthy(ns.Flares.Shown("overpower"), "the game says yes")
+end)
+
 T.test("procs: a 'no' shorter than 0.3 s does not hide the flare", function()
     local ns = load("WARRIOR", { OVERPOWER })
     stub.EnterCombat()
@@ -236,7 +283,9 @@ T.test("procs: haste on both spells is not a proc; the usual ratio is learned ag
     T.truthy(ns.Flares.Shown("decimation"), "faster than the new usual")
 end)
 
-T.test("procs: a free spell shows Clearcasting; Missile Barrage does not show while Clearcasting explains it", function()
+-- Missile Barrage is shown by the client from its buff (test_procs_aura), so
+-- free spells only ever light Clearcasting here, whatever Missiles costs.
+T.test("procs: free spells show Clearcasting and never light Missile Barrage from a cost", function()
     local ns = load("MAGE", { FROSTBOLT, FIREBALL, MISSILES })
     stub.EnterCombat()
     cost(FROSTBOLT, 100); cost(FIREBALL, 120); cost(MISSILES, 200)
@@ -244,34 +293,11 @@ T.test("procs: a free spell shows Clearcasting; Missile Barrage does not show wh
     cost(FROSTBOLT, 0); cost(FIREBALL, 0); cost(MISSILES, 0)
     step(0.2)
     T.truthy(ns.Flares.Shown("clearcasting"))
-    T.falsy(ns.Flares.Shown("missilebarrage"), "Clearcasting explains the free Missiles")
+    T.falsy(ns.Flares.Shown("missilebarrage"), "a free Missiles says nothing about Missile Barrage")
     cost(FROSTBOLT, 100); cost(FIREBALL, 120)
     step(0.2)
     T.falsy(ns.Flares.Shown("clearcasting"))
-    T.truthy(ns.Flares.Shown("missilebarrage"), "only Missiles free")
-end)
-
--- A mage who turned the Clearcasting alert off still gets Clearcasting itself:
--- every free Arcane Missiles it gives must not light Missile Barrage.
-T.test("procs: with the Clearcasting alert off, Clearcasting still never shows as Missile Barrage", function()
-    local ns = load("MAGE", { FROSTBOLT, FIREBALL, MISSILES })
-    ns.Alerts.Set("clearcasting", "enabled", false)
-    stub.EnterCombat()
-    cost(FROSTBOLT, 100); cost(FIREBALL, 120); cost(MISSILES, 200)
-    step()
-    cost(FROSTBOLT, 0); cost(FIREBALL, 0); cost(MISSILES, 0)
-    stub.FireEvent("UNIT_AURA", "player")
-    step(0.2)
-    step(0.2)
-    T.falsy(ns.Flares.Shown("clearcasting"), "its alert is off")
-    T.falsy(ns.Flares.Shown("missilebarrage"), "Clearcasting explains the free Missiles")
-    T.falsy(ns.Engine.Watched("clearcasting"), "not counted as an alert watched")
-    -- Frostbolt spends Clearcasting; a real Missile Barrage after it still shows.
-    cost(FROSTBOLT, 100); cost(FIREBALL, 120); cost(MISSILES, 200)
-    step(0.2)
-    cost(MISSILES, 0)
-    step(0.2)
-    T.truthy(ns.Flares.Shown("missilebarrage"), "only Missiles free")
+    T.falsy(ns.Flares.Shown("missilebarrage"), "only its buff shows it")
 end)
 
 -- The client lists every cost a spell can have; one tied to an aura (a form,
@@ -279,87 +305,23 @@ end)
 T.test("procs: a cost tied to an aura the player lacks is not read as the spell's cost", function()
     local ns = load("MAGE", { FROSTBOLT, FIREBALL, MISSILES })
     stub.EnterCombat()
-    cost(FROSTBOLT, 100); cost(FIREBALL, 120)
-    local function missiles(barrage)
-        stub.spellCosts[MISSILES] = {
-            { cost = 0, requiredAuraID = 400589, hasRequiredAura = barrage },
-            { cost = 200, requiredAuraID = 0, hasRequiredAura = false },
+    local function tied(id, base, has)
+        stub.spellCosts[id] = {
+            { cost = 0, requiredAuraID = 12536, hasRequiredAura = has },
+            { cost = base, requiredAuraID = 0, hasRequiredAura = false },
         }
     end
-    missiles(false)
+    local function both(has) tied(FROSTBOLT, 100, has); tied(FIREBALL, 120, has) end
+    both(false)
     step()
     step(0.2)
-    T.falsy(ns.Flares.Shown("missilebarrage"), "the free cost needs a buff the player hasn't got")
-    missiles(true)
+    T.falsy(ns.Flares.Shown("clearcasting"), "the free cost needs a buff the player hasn't got")
+    both(true)
     step(0.2)
-    T.truthy(ns.Flares.Shown("missilebarrage"), "the buff is there: free")
-    missiles(false)
+    T.truthy(ns.Flares.Shown("clearcasting"), "the buff is there: free")
+    both(false)
     step(0.2)
-    T.falsy(ns.Flares.Shown("missilebarrage"), "gone with the buff")
-end)
-
--- Clearcasting frees every spell, Arcane Missiles too, so once it's up the cost
--- alone can't tell whether Missile Barrage is there. One already shown stays
--- until Arcane Missiles is cast (Missile Barrage pays for it before
--- Clearcasting) or its 15 s are over.
-T.test("procs: Clearcasting landing while Missile Barrage is up keeps both flares", function()
-    local ns = load("MAGE", { FROSTBOLT, FIREBALL, MISSILES })
-    stub.EnterCombat()
-    cost(FROSTBOLT, 100); cost(FIREBALL, 120); cost(MISSILES, 200)
-    step()
-    cost(MISSILES, 0)
-    step(0.2)
-    T.truthy(ns.Flares.Shown("missilebarrage"), "Missiles free alone")
-    cost(FROSTBOLT, 0); cost(FIREBALL, 0)
-    step(0.2)
-    T.truthy(ns.Flares.Shown("clearcasting"), "Clearcasting lands")
-    T.truthy(ns.Flares.Shown("missilebarrage"), "Missile Barrage stays")
-    local mb, cc = ns.Flares.live.missilebarrage, ns.Flares.live.clearcasting
-    T.truthy(mb.spot ~= cc.spot, "each at its own spot, both readable")
-    -- Frostbolt spends Clearcasting: Missile Barrage is still there.
-    cast(FROSTBOLT)
-    cost(FROSTBOLT, 100); cost(FIREBALL, 120)
-    step(0.2)
-    T.falsy(ns.Flares.Shown("clearcasting"))
-    T.truthy(ns.Flares.Shown("missilebarrage"), "still up after Clearcasting ends")
-    cast(MISSILES)
-    cost(MISSILES, 200)
-    step(0.2)
-    step(0.4)
-    T.falsy(ns.Flares.Shown("missilebarrage"), "gone once Missiles is cast")
-end)
-
-T.test("procs: casting Missiles under both spends Missile Barrage and leaves Clearcasting", function()
-    local ns = load("MAGE", { FROSTBOLT, FIREBALL, MISSILES })
-    stub.EnterCombat()
-    cost(FROSTBOLT, 100); cost(FIREBALL, 120); cost(MISSILES, 200)
-    step()
-    cost(MISSILES, 0)
-    step(0.2)
-    cost(FROSTBOLT, 0); cost(FIREBALL, 0)
-    step(0.2)
-    T.truthy(ns.Flares.Shown("missilebarrage") and ns.Flares.Shown("clearcasting"))
-    cast(MISSILES)
-    step(0.2)
-    step(0.4)
-    T.falsy(ns.Flares.Shown("missilebarrage"), "Missile Barrage paid for it")
-    T.truthy(ns.Flares.Shown("clearcasting"), "Clearcasting stays, everything still free")
-end)
-
-T.test("procs: Missile Barrage kept under Clearcasting still ends after its 15 s", function()
-    local ns = load("MAGE", { FROSTBOLT, FIREBALL, MISSILES })
-    stub.EnterCombat()
-    cost(FROSTBOLT, 100); cost(FIREBALL, 120); cost(MISSILES, 200)
-    step()
-    cost(MISSILES, 0)
-    step(0.2)
-    step(10)
-    cost(FROSTBOLT, 0); cost(FIREBALL, 0)
-    step(0.2)
-    T.truthy(ns.Flares.Shown("missilebarrage"))
-    step(5.2)
-    T.falsy(ns.Flares.Shown("missilebarrage"), "its time is up, Clearcasting alone explains the free Missiles")
-    T.truthy(ns.Flares.Shown("clearcasting"))
+    T.falsy(ns.Flares.Shown("clearcasting"), "gone with the buff")
 end)
 
 T.test("procs: Elemental Focus ignores a Lightning Bolt that is instant", function()
@@ -491,6 +453,34 @@ T.test("procs: Shadow Trance shows from the game's alert OR an instant Shadow Bo
     step(0.2)
     T.falsy(ns.Flares.Shown("trance"))
     DaylightUI.Sound.Alert = real
+end)
+
+-- Nightfall landing again while Shadow Trance is up: Shadow Bolt stays instant,
+-- so only the game's alert firing again says the buff started over.
+T.test("procs: Shadow Trance procced again while up starts its time over", function()
+    local ns = load("WARLOCK", { SHADOWBOLT })
+    ns.Alerts.Set("trance", "drain", true)
+    stub.EnterCombat()
+    stub.castTimes[SHADOWBOLT] = 3000
+    step()
+    stub.castTimes[SHADOWBOLT] = 0
+    overlay(17941, true)
+    step()
+    local f = ns.Flares.live.trance
+    T.truthy(f, "shown")
+    T.near(f.endsAt - GetTime(), 10, 0.3, "its full time")
+    step(6)
+    T.near(f.endsAt - GetTime(), 4, 0.3, "ticking down")
+    overlay(17941, true)
+    step()
+    T.near(ns.Flares.live.trance.endsAt - GetTime(), 10, 0.3, "procced again: full time again")
+    T.near(ns.Flares.live.trance.drainEnd - GetTime(), 10, 0.3, "the drain starts over too")
+    -- The client may also hide its alert and show it again for a refresh.
+    step(5)
+    overlay(17941, false)
+    overlay(17941, true)
+    step()
+    T.near(ns.Flares.live.trance.endsAt - GetTime(), 10, 0.3, "hidden and shown again: full time again")
 end)
 
 T.test("procs: a Stormstrike cooldown that ends early shows the reset flare; a normal 8 s one does not", function()

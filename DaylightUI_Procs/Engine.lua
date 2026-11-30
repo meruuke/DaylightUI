@@ -120,6 +120,35 @@ local function stealthed()
     return not isSecret(v) and v == true
 end
 
+-- Overpower outside Battle Stance: the target's dodge opens a 5 s window, kept
+-- as a hidden buff on you that can't be read in a fight, and the game says the
+-- spell can't be used outside Battle Stance, so it never lit up for a warrior
+-- who'd swap stances to use it. UNIT_COMBAT's action stays plain, so a dodge
+-- by the target opens the window here. It can't tell whose attack was dodged,
+-- so in Battle Stance the game's own answer stands.
+local BATTLE_STANCE = 2457
+local dodgedAt = nil
+
+-- true or false, or nil when the stance can't be read.
+local function battleStance()
+    if type(GetNumShapeshiftForms) ~= "function" or type(GetShapeshiftFormInfo) ~= "function" then return nil end
+    local n = GetNumShapeshiftForms()
+    if isSecret(n) or type(n) ~= "number" then return nil end
+    for i = 1, n do
+        local _, active, _, sid = GetShapeshiftFormInfo(i)
+        if isSecret(active) or isSecret(sid) then return nil end
+        if active == true then return sid == BATTLE_STANCE end
+    end
+    return false
+end
+
+-- When the dodge window opened, while it's open and you're out of Battle Stance.
+local function dodgeOpen(p, now)
+    if not (p.afterDodge and dodgedAt and now - dodgedAt < p.dur) then return nil end
+    if battleStance() ~= false then return nil end
+    return dodgedAt
+end
+
 -- Usable ------------------------------------------------------------------
 
 -- Shown while the game says the spell can be used. For a short window
@@ -137,13 +166,15 @@ CHECKS.usable = function(p, g, now)
             end
         end
     end
+    local dodged = not on and dodgeOpen(p, now)
+    if dodged then on, read = true, true end
     if not read then return end       -- secret or unknown: keep the last answer
     if on and p.combatOnly and not inCombat then on = false end
     if on and p.notStealthed and stealthed() then on = false end
     -- When the window opened: the game says yes from the dodge on, even while
     -- the flare waits for the cooldown. A cast that opens it (Ghostly Strike) counts from itself.
     if on and not g.seenOn and not (g.seenOffAt and now - g.seenOffAt < Engine.GRACE) then
-        local at = g.openCastAt
+        local at = dodged or g.openCastAt
         g.openAt = (at and now - at < p.dur) and at or now
     end
     if g.seenOn and not on then g.seenOffAt = now end
@@ -257,14 +288,6 @@ CHECKS.free = function(p, g, now)
         return
     end
     g.seenAt = now
-    -- Missile Barrage: Clearcasting frees every spell, so while it's up the cost
-    -- can't tell. One already seen stays until its spell is cast (a "spend"
-    -- cast clears g.on) or its usual length is over; a new one isn't claimed.
-    local other = p.unless and state[p.unless]
-    if on and other and other.on then
-        on = g.on == true and g.freeAt ~= nil and now - g.freeAt < p.dur
-    end
-    if on and not g.on then g.freeAt = now end
     -- Searing Light: not when another spell is free too (Inner Focus frees any spell).
     for _, id in ipairs(g.others or {}) do
         if cheap(g, id, 0) then on = false end
@@ -302,7 +325,7 @@ local function onOverlay(event, spellID)
         -- The client draws this one from its buff; the alert only says when it
         -- lands, so it plays the sound once per alert.
         local on = event == "SPELL_ACTIVATION_OVERLAY_SHOW"
-        if on and not g.overlay and not g.silent
+        if on and not g.overlay
             and not (ns.Alerts.Get(p.key, "combatOnly") ~= false and not inCombat) then
             ns.Flares.PlaySound(p.key)
         end
@@ -311,6 +334,10 @@ local function onOverlay(event, spellID)
     end
     g.overlay = event == "SPELL_ACTIVATION_OVERLAY_SHOW"
     g.overlayAt = now
+    -- The client shows its alert again when the buff lands again while it's up
+    -- (its own handler checks for that). The boosted spell doesn't change then,
+    -- so this is the only sign the buff's time started over.
+    if g.overlay and g.active then g.renewAt = now end
     Engine.Soon()
 end
 
@@ -428,20 +455,12 @@ end
 function Engine.Learn(fresh)
     learned = true
     for k in pairs(castRoles) do castRoles[k] = nil end
-    -- A proc another one is told apart from (Clearcasting for Missile Barrage)
-    -- is still watched with its own alert off, only never shown: otherwise every
-    -- Clearcasting would light Missile Barrage.
-    local keep, behind = {}, {}
+    local keep = {}
     for _, p in ipairs(ns.Data.Mine()) do
-        if p.unless and ns.Alerts.Get(p.key, "enabled") ~= false then behind[p.unless] = true end
-    end
-    for _, p in ipairs(ns.Data.Mine()) do
-        local on = ns.Alerts.Get(p.key, "enabled") ~= false
-        if on or behind[p.key] then
+        if ns.Alerts.Get(p.key, "enabled") ~= false then
             keep[p.key] = true
             local g = state[p.key]
             if not g then g = { ratio = {}, costBase = {} }; state[p.key] = g end
-            g.silent = not on
             if fresh then g.ratio, g.costBase, g.maxCt, g.maxCut, g.base = {}, {}, nil, nil, nil end
             g.id = Engine.Known(p.cast)
             g.alsoId = Engine.Known(p.also)
@@ -453,13 +472,6 @@ function Engine.Learn(fresh)
                 for _, id in ipairs(p.also or {}) do mapCast(id, p, "used") end
             end
             for _, id in ipairs(p.openCast or {}) do mapCast(id, p, "open") end
-            -- A free proc that can hide behind another (Missile Barrage under
-            -- Clearcasting) is spent by a cast of its own spell.
-            if p.mode == "free" and p.unless then
-                for _, list in ipairs(p.watch or {}) do
-                    for _, id in ipairs(list) do mapCast(id, p, "spend") end
-                end
-            end
             if p.mode == "reset" then
                 for _, id in ipairs(p.cast) do mapCast(id, p, "reset") end
             elseif p.mode == "casts" then
@@ -476,7 +488,7 @@ function Engine.Learn(fresh)
     end
 end
 
-function Engine.Watched(key) return state[key] ~= nil and not state[key].silent end
+function Engine.Watched(key) return state[key] ~= nil end
 function Engine.Polling() return ticker ~= nil end
 function Engine.InCombat() return inCombat end
 
@@ -549,6 +561,8 @@ local function decide(p, g, now)
         if p.mode == "usable" and g.openAt and g.openAt < now and now - g.openAt < p.dur then g.startedAt = g.openAt end
         if g.from then g.startedAt = g.from end
     end
+    if active and g.renewAt and g.active then g.startedAt = g.renewAt end
+    g.renewAt = nil
     g.active = active
     return active
 end
@@ -574,7 +588,7 @@ function Engine.Refresh()
         local g = state[p.key]
         if g and p.mode ~= "aura" then
             local active = decide(p, g, now)
-            local show = active and not g.silent and not (ns.Alerts.Get(p.key, "combatOnly") and not inCombat)
+            local show = active and not (ns.Alerts.Get(p.key, "combatOnly") and not inCombat)
             if show then
                 local info = { stacks = g.n }
                 if not p.noTimer and g.startedAt then
@@ -589,7 +603,7 @@ function Engine.Refresh()
                 local f = ns.Flares.live[p.key]
                 if f and not f.test then ns.Flares.Hide(p.key) end
             end
-            if (active and not g.silent) or g.wait then any = true end
+            if active or g.wait then any = true end
         end
     end
     poll(inCombat or any)
@@ -611,10 +625,9 @@ local function onCast(_, unit, _, spellID)
         if g then
             if r.role == "used" then
                 g.wait, g.castAt = true, now
+                if r.p.afterDodge then dodgedAt = nil end
             elseif r.role == "open" then
                 g.openCastAt = now
-            elseif r.role == "spend" then
-                g.on, g.freeAt = false, nil
             elseif r.role == "reset" then
                 g.on, g.resetCastAt = false, now
             elseif r.role == "stack" then
@@ -626,16 +639,29 @@ local function onCast(_, unit, _, spellID)
     soon()
 end
 
+-- The target dodged: only a warrior watching Overpower cares.
+local function onTargetHit(_, unit, action)
+    if not started or isSecret(action) or action ~= "DODGE" then return end
+    local any = false
+    for _, p in ipairs(ns.Data.Mine()) do
+        if p.afterDodge and state[p.key] then any = true end
+    end
+    if not any then return end
+    dodgedAt = GetTime()
+    soon()
+end
+
 function Engine.Start(mod)
     if started then return end
     started = true
     inCombat = InCombatLockdown() == true
     DUI.RegisterEvent("PLAYER_REGEN_DISABLED", function() inCombat = true; soon() end)
     DUI.RegisterEvent("PLAYER_REGEN_ENABLED", function() inCombat = false; soon() end)
-    for _, e in ipairs({ "SPELL_UPDATE_USABLE", "PLAYER_TARGET_CHANGED",
-                         "UPDATE_SHAPESHIFT_FORM", "PLAYER_ENTERING_WORLD" }) do
+    for _, e in ipairs({ "SPELL_UPDATE_USABLE", "UPDATE_SHAPESHIFT_FORM", "PLAYER_ENTERING_WORLD" }) do
         DUI.RegisterEvent(e, soon)
     end
+    -- A new target: a dodge seen was the old one's.
+    DUI.RegisterEvent("PLAYER_TARGET_CHANGED", function() dodgedAt = nil; soon() end)
     -- A new rank only changes which spell is read. The usual speeds and costs
     -- are learned again on a talent change alone: the spells-changed event can
     -- come with the proc itself (a buff that changes a cast time), and forgetting
@@ -647,6 +673,7 @@ function Engine.Start(mod)
     -- The proc's buff landing out of a fight, when nothing polls.
     DUI.RegisterUnitEvent("UNIT_AURA", soon, "player")
     DUI.RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", onCast, "player")
+    DUI.RegisterUnitEvent("UNIT_COMBAT", onTargetHit, "target")
     DUI.RegisterEvent("SPELL_ACTIVATION_OVERLAY_SHOW", onOverlay)
     DUI.RegisterEvent("SPELL_ACTIVATION_OVERLAY_HIDE", onOverlay)
     DUI.RegisterEvent("SPELL_UPDATE_COOLDOWN", onCooldowns)

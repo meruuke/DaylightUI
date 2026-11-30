@@ -159,6 +159,11 @@ T.test("the key set holds the options' and the guide's own text", function()
     T.truthy(keys["Reset page"], "an L literal")
     T.truthy(keys["Shows a sample of just this frame while you edit it, and every change "
         .. "as you make it. Stays on across pages until you switch it off; combat ends it."], "a split literal")
+    T.truthy(keys["Drop it on a line"], "a tooltip design hint lead")
+    T.truthy(keys[" move the picked piece."], "the tooltip design keys hint")
+    T.truthy(keys["Robe of the Evening Star"], "the tooltip sample item name")
+    T.truthy(keys["Daylight UI's own card, laid out in rows."], "a tooltip looks sample line")
+    T.truthy(keys["Cast, cost and range"], "a tooltip layout piece label")
 end)
 
 T.test("search finds a setting by its shown text and by its English", function()
@@ -462,6 +467,8 @@ T.test("pseudo sweep: the group finder window", function()
         for _, k in ipairs({ "fullName", "fullGuildName", "raceStr", "classStr", "area" }) do allow(w[k]) end
     end
     for i = 1, 4 do allow(_G["GROUP_FINDER_GENERAL_PLAYSTYLE" .. i]) end   -- the game's playstyle words
+    -- The note box's hint is the game's own words, set as its page sets them.
+    for _, k in ipairs({ "DESCRIPTION_OF_YOUR_GROUP", "DESCRIPTION_OF_YOUR_GROUP_MANDATORY", "LFG_AUTHENTICATOR_DESCRIPTION_BOX" }) do allow(_G[k]) end
     -- A member's level and class (the game's class word).
     for _, r in ipairs(LW.Sample()) do
         for _, m in ipairs(r.members) do
@@ -517,7 +524,7 @@ T.test("pseudo sweep: the social window", function()
     for _, a in ipairs(SW.Allies()) do allow(a.characterData.name) end
     allow("Bramblefoot#2231"); allow("Nyx#9810")
     for _, m in ipairs(SW.Roster()) do allow(m[1]); allow(m[1]:match("^(%S+)")) end
-    allow("Molten Core"); allow("Onyxia's Lair")
+    allow("Molten Core"); allow("Onyxia's Lair"); allow("40 Player")
     local bad = {}
     SW.Toggle()
     stub.RunTimers()

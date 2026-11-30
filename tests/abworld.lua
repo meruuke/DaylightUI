@@ -23,7 +23,7 @@ function M.world()
     _G.wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
     _G.GetTime = function() return stub.now or 0 end
     -- Like the client, nothing at all (not nil) when the cursor is empty.
-    _G.GetCursorInfo = function() if stub.cursor then return stub.cursor end end
+    _G.GetCursorInfo = function() local c = stub.cursor; if c then return c[1], c[2] end end
     C_Timer.NewTicker = function(_, fn) return { Cancel = function() end, fn = fn } end
     -- Slots 2 and 3 have actions; the rest are empty.
     stub.noMana = {}
@@ -146,6 +146,16 @@ function M.world()
     -- The totem pick list (a plain frame on the bar, MultiCastActionBarFrame.xml).
     local flyout = CreateFrame("Frame", "MultiCastFlyoutFrame", mc)
     flyout:Hide()
+    -- MultiCastFlyoutFrame_ToggleFlyout (MultiCastActionBarFrame.lua): the same
+    -- parent closes the list; any other refills its buttons, then calls Show(),
+    -- which runs no OnShow on a list already open. A test fills the buttons
+    -- through flyout.fill(type, parent).
+    function _G.MultiCastFlyoutFrame_ToggleFlyout(self, kind, parent)
+        if self:IsShown() and self.parent == parent then self:Hide(); return end
+        if self.fill then self.fill(kind, parent) end
+        self.parent = parent
+        self:Show()
+    end
     -- Three totem sets of 4 (NUM_MULTI_CAST_PAGES), each over the same 4 slots.
     for i = 1, 12 do
         local b = CreateFrame("Button", "MultiCastActionButton" .. i, mc)

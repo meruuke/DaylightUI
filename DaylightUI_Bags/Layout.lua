@@ -463,7 +463,14 @@ function Layout.Groups(cfg, window)
             local e = ck and combine[ck]
             if e then
                 e.total = e.total + f.count
-                e.extra[#e.extra + 1] = btn
+                -- The tile is the fullest stack, so a click, a drag, a split or a
+                -- spell cast on an item (one that takes a whole stack) acts on it.
+                if f.count > e.facts.count then
+                    e.extra[#e.extra + 1] = e.button
+                    e.button, e.facts = btn, f
+                else
+                    e.extra[#e.extra + 1] = btn
+                end
             else
                 e = { button = btn, facts = f, total = f.count, order = i, extra = {} }
                 if ck then combine[ck] = e end
@@ -1326,23 +1333,35 @@ function Layout.Ease(window, was)
             local key = base .. "#" .. n
             if not claimed[key] then
                 claimed[key] = true
-                return items[key]
+                return items[key], key
             end
             n = n + 1
         end
     end
+    -- A combined tile can move to another stack of its item (Layout.Groups takes
+    -- the fullest). That stack glides from the tile's spot, and the stack it
+    -- takes over from hides without fading out under it.
+    local taken, gone = {}, {}
     for _, s in ipairs(slots) do
         local b = s.button
         if b:IsShown() then
             local now = nows[b]
             if now and keyOf(b.dluiKey) ~= now then
                 from(b, claim(now))   -- nil: the item wasn't in the window (loot), so it fades in
+            elseif now and not was.slots[b] and not tiles[b] then
+                local old, key = claim(now)
+                if key then taken[key] = true end
+                from(b, old)
             else
                 from(b, (tiles[b] and items[tiles[b]]) or was.slots[b])
             end
         elseif was.slots[b] then
-            fadeOut(b)
+            gone[#gone + 1] = b
         end
+    end
+    for _, b in ipairs(gone) do
+        local key = was.keys and was.keys[b]
+        if not (key and taken[key]) then fadeOut(b) end
     end
     -- A twin glides from its last spot, fades in when new and out when it goes.
     for _, b in ipairs(window.set.Twins and window.set.Twins() or {}) do
@@ -1458,6 +1477,16 @@ local function restoreFading(window)
     wipe(window.fading)
 end
 
+-- The grid back to full, its fade ended. A cross-fade cut short somewhere left
+-- the whole bag dim until a reload, so every opening and layout makes sure.
+local function wholeGrid(window)
+    local grid = window.items
+    if not (grid and grid.GetAlpha) then return end
+    window.gridBack = nil
+    DUI.Motion.Tween(gridKey(window), 1, 1, 0)
+    if grid:GetAlpha() < 1 then grid:SetAlpha(1) end
+end
+
 -- Ends running glides and a cross-fade where they were going. full: new pieces
 -- that were fading in show whole at once too, and so does the grid; otherwise
 -- the grid fades back in from where it was (a layout made mid-way).
@@ -1473,14 +1502,16 @@ local function settleMoves(window, full)
     if cross then
         window.crossing = nil
         arrive(cross)
-        local key = gridKey(window)
-        if full then
-            DUI.Motion.Tween(key, 1, 1, 0)
-            window.items:SetAlpha(1)
-        else
-            DUI.Motion.Tween(key, window.items:GetAlpha(), 1, DUI.Motion.NORMAL, key.step)
+        if not full then
+            local key = gridKey(window)
+            local back = {}
+            window.gridBack = back
+            DUI.Motion.Tween(key, window.items:GetAlpha(), 1, DUI.Motion.NORMAL, key.step, function()
+                if window.gridBack == back then window.gridBack = nil end
+            end)
         end
     end
+    if full then wholeGrid(window) end
 end
 
 -- Everything moving in the window lands at once: a fight needs the bag as it is.
@@ -1506,6 +1537,8 @@ end
 -- it everything lands whole at once (the window opening).
 function Layout.Whole(window, now)
     if not now then Layout.Settle(window) end
+    -- No cross-fade and no fade back running: nothing has a reason to keep the grid dim.
+    if not (window.crossing or window.gridBack) then wholeGrid(window) end
     for _, s in ipairs(window.set.Slots()) do makeWhole(window, s.button, now) end
     for _, b in ipairs(window.set.Twins and window.set.Twins() or {}) do makeWhole(window, b, now) end
     for _, h in ipairs(window.headings or {}) do makeWhole(window, h, now) end
@@ -1632,16 +1665,17 @@ end
 function Layout.Hold(window)
     local bags, laid = {}, window.laid
     for _, e in ipairs(window.held or {}) do
-        local live, total = {}, 0
+        -- moveTo: the fullest stack left, as Layout.Groups picks it.
+        local live, total, moveTo, most = {}, 0, nil, 0
         for _, b in ipairs(e.all) do
             local id, count = itemIn(bagOf(b), b:GetID())
             if id and id == laid[b] then
                 live[#live + 1] = b
                 total = total + count
+                if count > most then moveTo, most = b, count end
             end
         end
         local b = e.button
-        local moveTo = live[1]
         if moveTo and moveTo ~= b and not itemIn(bagOf(b), b:GetID()) then
             if ns.CanLayout(window) then
                 -- Mid cross-fade, its landing must leave these where they are now.

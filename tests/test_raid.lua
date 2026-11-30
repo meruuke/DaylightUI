@@ -354,10 +354,11 @@ T.test("with Clique loaded, the raid header hands each new button to Clique's he
     end })
     -- The game's own helper back: the spellbook's fight cover (Book/Fight.lua) uses it too.
     ClickCastHeader, SecureHandlerSetFrameRef = nil, gameSetRef
-    T.eq(#refs, 10, "each header (the raid's, its eight group headers, the party's) was pointed at Clique once")
+    T.eq(#refs, 11, "each header (the raid's, its eight group headers, the raid's pets', the party's) was pointed at Clique once")
     T.eq(refs[1][1], ns.Raid.header); T.eq(refs[1][2], "clickcast_header"); T.eq(refs[1][3], cliqueHeader)
     for i = 1, 8 do T.eq(refs[1 + i][1], ns.Raid.group.headers[i]); T.eq(refs[1 + i][3], cliqueHeader) end
-    T.eq(refs[10][1], ns.Party.header); T.eq(refs[10][3], cliqueHeader)
+    T.eq(refs[10][1], ns.RaidPets.header); T.eq(refs[10][3], cliqueHeader)
+    T.eq(refs[11][1], ns.Party.header); T.eq(refs[11][3], cliqueHeader)
     local init = ns.Raid.header:GetAttribute("initialConfigFunction")
     T.truthy(init:find('SetAttribute("clickcast_button", self)', 1, true), "the button is passed to Clique before it registers")
 end)
@@ -1237,6 +1238,37 @@ T.test("raid heals: a tile reads its heals once a frame, its health at once", fu
     fire(b, "UNIT_HEAL_PREDICTION", "raid3")
     stub.RunTimers()
     T.eq(reads, 2, "and the next frame's")
+    ns.UF.UpdatePrediction = real
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("raid heal absorbs: a filling-upward tile shows them from the fill's top, read once a frame while on", function()
+    local DUI, ns = login()
+    stub.SetGroup(true, true, 10)
+    stub.units.raid3 = { name = "Teft", isPlayer = true, class = "WARRIOR", health = 40, maxHealth = 80,
+                         healAbsorbs = 10, incoming = 0 }
+    DUI:Set("UnitFrames", "raid.fillVertical", true)
+    local b = tile(ns, "raid3")
+    stub.RunTimers()
+    stub.HealCalc()
+    local reads, real = 0, ns.UF.UpdatePrediction
+    ns.UF.UpdatePrediction = function(...) reads = reads + 1; return real(...) end
+    local fire = b:GetScript("OnEvent")
+    fire(b, "UNIT_HEAL_ABSORB_AMOUNT_CHANGED", "raid3")
+    stub.RunTimers()
+    T.eq(reads, 0, "off: nothing read")
+    DUI:Set("UnitFrames", "colors.healAbsorbs", true)
+    stub.RunTimers()
+    T.truthy(b.healAbsorbs:IsShown())
+    T.eq(b.healAbsorbs.__orientation, "VERTICAL")
+    T.eq(select(2, b.healAbsorbs:GetPoint(1)), b.health:GetStatusBarTexture())
+    reads = 0
+    fire(b, "UNIT_HEAL_ABSORB_AMOUNT_CHANGED", "raid3")
+    fire(b, "UNIT_HEAL_PREDICTION", "raid3")
+    T.eq(reads, 0, "folded with the other prediction events")
+    stub.RunTimers()
+    T.eq(reads, 1)
+    T.eq(stub.Plain(b.healAbsorbs.__value), 10)
     ns.UF.UpdatePrediction = real
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

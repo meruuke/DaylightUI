@@ -976,6 +976,255 @@ T.test("the overshield's own options: off, from the other end, its own color and
     UF.ConfigureColors(nil)
 end)
 
+-- Heal absorbs and your heals apart (Colors page). Both off by default, so a
+-- frame draws exactly as before.
+local function healUnit(extra)
+    local u = { name = "Pal", isPlayer = true, class = "MAGE", health = 30, maxHealth = 50, pct = 60,
+                incoming = 20, incomingMine = 8, absorbs = 5, healAbsorbs = 0 }
+    for k, v in pairs(extra or {}) do u[k] = v end
+    return u
+end
+
+T.test("heal absorbs and your own heals are off by default: the heal bar and the calculator as before", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    local d = ns.DEFAULTS.colors
+    T.eq(d.healAbsorbs, false, "heal absorbs off")
+    T.eq(d.ownHealPaint, "heals", "your heals in the heal color")
+    UF.ConfigureColors(d)
+    UF.LayoutPrediction(f)
+    local hc = stub.HealCalc({ healAbsorbMode = stub.HEAL_CALC_ENUMS.UnitHealAbsorbMode.Total })
+    stub.units.target = healUnit({ healAbsorbs = 15 })
+    UF.UpdatePrediction(f)
+    local calc = hc.made[1]
+    T.isnil(hc.lastHealer, "no healer asked for")
+    T.eq(calc.healAbsorbMode, Enum.UnitHealAbsorbMode.Total, "the heal absorb mode left as the client made it")
+    T.eq(f.heals.__value, 20, "every heal in the one bar")
+    T.eq(f.heals.__barColor[1], d.healColor[1])
+    T.falsy(f.healsOther:IsShown(), "no second heal bar")
+    T.falsy(f.healAbsorbs:IsShown(), "no heal absorb bar")
+    local _, rel = f.absorbs:GetPoint(1)
+    T.eq(rel, f.heals:GetStatusBarTexture(), "the shield still hangs off the heals")
+    UF.ConfigureColors(nil)
+end)
+
+T.test("heal absorbs: striped over the end of the health in their own color, net of incoming heals", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    local hc = stub.HealCalc({ healAbsorbMode = stub.HEAL_CALC_ENUMS.UnitHealAbsorbMode.Total })
+    UF.ConfigureColors({ healAbsorbs = true, healAbsorbColor = { 1, 0, 0 } })
+    UF.LayoutPrediction(f)
+    local ha = f.healAbsorbs
+    T.truthy(ha:IsShown())
+    T.eq(ha:GetStatusBarTexture().__texture, UF.PREDICTION.healAbsorbs.stripes, "white stripes, so the color shows")
+    T.eq(ha.__barColor[1], 1); T.eq(ha.__barColor[2], 0)
+    -- The target grows left: the bar starts at the fill's left edge and runs
+    -- back to the right, over the fill.
+    local p, rel, rp = ha:GetPoint(1)
+    T.eq(p, "TOPLEFT"); T.eq(rel, f.health:GetStatusBarTexture()); T.eq(rp, "TOPLEFT")
+    T.eq(ha.__reverse, false)
+    local fill = f.health:GetStatusBarTexture()
+    for i = 1, fill:GetNumMaskTextures() do
+        local m = fill:GetMaskTexture(i)
+        local has = false
+        for j = 1, ha:GetStatusBarTexture():GetNumMaskTextures() do
+            if ha:GetStatusBarTexture():GetMaskTexture(j) == m then has = true end
+        end
+        T.truthy(has, "wears the fill's masks, so it leans with the fill's edge")
+    end
+    stub.units.target = healUnit({ incoming = 5, incomingMine = 0, healAbsorbs = 20 })
+    UF.UpdatePrediction(f)
+    local calc = hc.made[1]
+    T.eq(calc.healAbsorbMode, Enum.UnitHealAbsorbMode.ReducedByIncomingHeals, "heals eat the heal absorb")
+    T.eq(calc.healAbsorbClamp, Enum.UnitHealAbsorbClampMode.CurrentHealth, "never past the health")
+    T.eq(ha.__value, 15, "what's left after the heal")
+    T.eq(ha.__max, 50)
+    T.eq(f.heals.__value, 0, "the heal is eaten")
+    -- In a fight the amount is secret and only goes to the bar.
+    stub.combat = true
+    UF.UpdatePrediction(f)
+    T.truthy(issecretvalue(ha.__value), "the secret amount, untouched")
+    T.eq(stub.Plain(ha.__value), 15)
+    stub.combat = false
+    -- Dead: no health left to absorb heals on.
+    stub.units.target = healUnit({ health = 0, healAbsorbs = 20, incoming = 0 })
+    UF.UpdatePrediction(f)
+    T.eq(ha.__value, 0)
+    -- Off again: the bar goes and the client's mode comes back.
+    UF.ConfigureColors({ healAbsorbs = false })
+    UF.LayoutPrediction(f)
+    UF.UpdatePrediction(f)
+    T.falsy(ha:IsShown())
+    T.eq(calc.healAbsorbMode, Enum.UnitHealAbsorbMode.Total, "the client's own mode again")
+    -- A frame without incoming heals shows no heal absorbs either.
+    UF.ConfigureColors({ healAbsorbs = true })
+    f.predictHeals = false
+    UF.LayoutPrediction(f)
+    T.falsy(ha:IsShown(), "they ride the frame's Incoming heals")
+    f.predictHeals = true
+    UF.ConfigureColors(nil)
+end)
+
+T.test("your heals apart: yours first in their own color, then everyone else's, then the shield", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    local hc = stub.HealCalc()
+    UF.ConfigureColors({ ownHealPaint = "custom", ownHealColor = { 1, 0, 0 }, healColor = { 0, 1, 0 } })
+    UF.LayoutPrediction(f)
+    T.eq(f.heals.__barColor[1], 1, "yours"); T.eq(f.heals.wedge.__barColor[1], 1)
+    T.eq(f.healsOther.__barColor[2], 1, "others' in the heal color")
+    T.truthy(f.healsOther:IsShown())
+    local _, rel = f.healsOther:GetPoint(1)
+    T.eq(rel, f.heals:GetStatusBarTexture(), "others' hang off yours")
+    _, rel = f.absorbs:GetPoint(1)
+    T.eq(rel, f.healsOther:GetStatusBarTexture(), "the shield after both")
+    stub.units.target = healUnit()
+    UF.UpdatePrediction(f)
+    T.eq(hc.lastHealer, "player", "the calculator splits by you")
+    T.eq(f.heals.__value, 8); T.eq(f.healsOther.__value, 12)
+    T.eq(f.heals.wedge.__value, 8); T.eq(f.healsOther.wedge.__value, 12)
+    -- A new unit on the same frame reads fresh.
+    stub.units.target = healUnit({ incoming = 6, incomingMine = 6 })
+    UF.UpdatePrediction(f)
+    T.eq(f.heals.__value, 6); T.eq(f.healsOther.__value, 0)
+    -- Back to one color: one bar again, and no healer asked for.
+    UF.ConfigureColors({ ownHealPaint = "heals", ownHealColor = { 1, 0, 0 } })
+    UF.LayoutPrediction(f)
+    UF.UpdatePrediction(f)
+    T.isnil(hc.lastHealer)
+    T.eq(f.heals.__value, 6)
+    T.falsy(f.healsOther:IsShown())
+    UF.ConfigureColors(nil)
+end)
+
+T.test("filling upward, heal absorbs come down from the fill's top and your heals stack under others'", function()
+    local up = {}
+    for k, v in pairs(TCFG) do up[k] = v end
+    up.fillVertical, up.slant = true, false
+    local f, ns = make({ unit = "focus", label = "Focus", power = true }, up)
+    local UF = ns.UF
+    UF.ConfigureColors({ healAbsorbs = true, ownHealPaint = "custom" })
+    UF.LayoutPrediction(f)
+    local ha, fill = f.healAbsorbs, f.health:GetStatusBarTexture()
+    T.eq(ha.__orientation, "VERTICAL")
+    T.eq(ha.__reverse, true, "from the top down")
+    local p, rel, rp = ha:GetPoint(1)
+    T.eq(p, "TOPLEFT"); T.eq(rel, fill); T.eq(rp, "TOPLEFT")
+    T.eq(f.healsOther.__orientation, "VERTICAL")
+    _, rel = f.healsOther:GetPoint(1)
+    T.eq(rel, f.heals:GetStatusBarTexture(), "others' on top of yours")
+    T.truthy(ha:IsShown()); T.truthy(f.healsOther:IsShown())
+    UF.ConfigureColors(nil)
+end)
+
+T.test("a heal absorb changing redraws the frame only while heal absorbs are on", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    stub.HealCalc()
+    stub.units.target = healUnit({ healAbsorbs = 10, incoming = 0 })
+    ns.UF.UpdateAll(f, true)
+    UF.Wire(f)
+    UF.ConfigureColors({ healAbsorbs = true })
+    UF.LayoutPrediction(f)
+    stub.units.target.healAbsorbs = 25
+    stub.FireEvent("UNIT_HEAL_ABSORB_AMOUNT_CHANGED", "target")
+    T.eq(f.healAbsorbs.__value, 25)
+    UF.ConfigureColors(nil)
+    UF.LayoutPrediction(f)
+    f.heals:SetValue(-1)
+    stub.FireEvent("UNIT_HEAL_ABSORB_AMOUNT_CHANGED", "target")
+    T.eq(f.heals.__value, -1, "off: nothing read")
+end)
+
+-- In game the heal absorb showed in the shield's blue: the game's
+-- Shield-Overlay stripes are blue art, and a bar's color only multiplies it.
+T.test("the heal absorb color shows on any shield texture, and holds when its bar's texture is swapped", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    local ha = f.healAbsorbs
+    UF.ConfigureColors({ healAbsorbs = true, healAbsorbColor = { 1, 0, 0 } })
+    UF.LayoutPrediction(f)
+    local tex = ha:GetStatusBarTexture()
+    T.truthy(tex.__texture ~= UF.OVERSHIELD.stripes, "never the game's blue stripes")
+    T.eq(tex.__texture, UF.PREDICTION.healAbsorbs.stripes)
+    UF.ConfigureColors({ healAbsorbs = true, healAbsorbColor = { 1, 0, 0 }, absorbStyle = "plain" })
+    UF.LayoutPrediction(f)
+    T.eq(tex.__texture, "Interface\\Buttons\\WHITE8x8", "the Shield texture setting reaches it")
+    -- Another addon puts its own texture on the bar after the paint.
+    ha:SetStatusBarTexture("Interface\\AddOns\\Other\\bar")
+    T.eq(ha.__barColor[1], 1); T.eq(ha.__barColor[2], 0); T.eq(ha.__barColor[3], 0)
+    UF.ConfigureColors(nil)
+end)
+
+T.test("your heals apart, with no split from the calculator: every heal goes to everyone else's bar", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    _G.Enum.UnitDamageAbsorbClampMode = { MissingHealth = 0 }
+    _G.CreateUnitHealPredictionCalculator = function()
+        return { SetDamageAbsorbClampMode = function() end, GetIncomingHeals = function() return 14 end,
+                 GetDamageAbsorbs = function() return 0, false end }
+    end
+    _G.UnitGetDetailedHealPrediction = function() end
+    stub.units.target = healUnit()
+    UF.ConfigureColors({ ownHealPaint = "custom" })
+    UF.LayoutPrediction(f)
+    UF.UpdatePrediction(f)
+    T.eq(f.heals.__value, 0, "none painted as yours")
+    T.eq(f.healsOther.__value, 14)
+    _G.CreateUnitHealPredictionCalculator, _G.UnitGetDetailedHealPrediction = nil, nil
+    f.healCalc = nil
+    UF.UpdatePrediction(f)
+    T.eq(f.heals.__value, 0, "no calculator: the same")
+    T.eq(stub.Plain(f.healsOther.__value), stub.units.target.incoming)
+    UF.ConfigureColors(nil)
+end)
+
+T.test("a sample with a shield past full shows its overshield, and none with Overshield off", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    local o = f.overshield
+    T.eq(ns.Party.SAMPLES[4].overshield, 15, "Jasnah's shield runs past her missing health")
+    T.truthy(ns.Raid.SampleFor(5).overshield, "and a raid tile's")
+    UF.ConfigureColors({})
+    UF.LayoutPrediction(f)
+    f.test = { class = "MAGE", health = 88, absorbs = 12, overshield = 15 }
+    UF.ShowSample(f)
+    T.eq(o:GetAlpha(), 1)
+    T.eq(o.__value, 15); T.eq(o.__max, 100)
+    f.test = { class = "MAGE", health = 50, absorbs = 10 }
+    UF.ShowSample(f)
+    T.eq(o:GetAlpha(), 0, "a shield that fits: no overshield")
+    for _, split in ipairs({ "heals", "custom" }) do
+        UF.ConfigureColors({ overshield = false, healAbsorbs = true, ownHealPaint = split })
+        UF.LayoutPrediction(f)
+        f.test = { class = "MAGE", health = 88, absorbs = 12, overshield = 15 }
+        UF.ShowSample(f)
+        T.eq(o:GetAlpha(), 0, "Overshield off: none")
+        UF.ConfigureColors({ healAbsorbs = true, ownHealPaint = split })
+        UF.LayoutPrediction(f)
+        UF.ShowSample(f)
+        T.eq(o:GetAlpha(), 1, "on again, with heal absorbs and the split " .. split)
+    end
+    UF.ConfigureColors(nil)
+end)
+
+T.test("test mode shows a sample heal absorb and your share of the heals once they're on", function()
+    local f, ns = make(TARGET, TCFG)
+    local UF = ns.UF
+    f.test = { class = "PRIEST", health = 70, heals = 12, absorbs = 8, healAbsorbs = 6 }
+    UF.ShowSample(f)
+    T.falsy(f.healAbsorbs:IsShown(), "off: as before")
+    T.eq(f.heals.__value, 12)
+    UF.ConfigureColors({ healAbsorbs = true, ownHealPaint = "custom" })
+    UF.LayoutPrediction(f)
+    UF.ShowSample(f)
+    T.eq(f.healAbsorbs.__value, 6)
+    T.eq(f.heals.__value, 6, "half the sample heal is yours")
+    T.eq(f.healsOther.__value, 6)
+    T.eq(ns.Test.SAMPLES.focus.healAbsorbs, 6, "the focus sample has one")
+    UF.ConfigureColors(nil)
+end)
+
 T.test("the power text lines up under the big health number", function()
     local f, ns = make(PLAYER, { width = 187, height = 43, powerHeight = 11, showName = true, showPercent = true,
                                  bigNumber = true, showPowerText = true, slant = true })
@@ -1610,6 +1859,9 @@ T.test("unit frames: player and pet can fade only at full health", function()
         local f, pet = ns.frames.player, ns.frames.pet
         settle()
         T.eq(alpha(f), 0, "full health (secret): faded")
+        -- Its alpha comes from the client's curve and can't be read: drawn as one
+        -- picture, so a power bar's multiplied colors fade with it.
+        T.truthy(f.fadeWhy and f.fadeWhy.full, "drawn as one picture while the health curve sets its alpha")
         setHealth("player", 6)
         settle(0)
         T.eq(alpha(f), 1, "a hit brings it back")
@@ -1638,6 +1890,7 @@ T.test("unit frames: player and pet can fade only at full health", function()
         setHealth("player", 6)
         settle()
         T.eq(alpha(f), 0, "switched off: fades whatever the health")
+        T.falsy(f.fadeWhy and f.fadeWhy.full, "and no longer drawn as one picture for it")
     end)
     _G.C_CurveUtil, _G.UnitHealthPercent = saved.curves, saved.pct
     if not ok then error(err, 0) end
@@ -2539,4 +2792,94 @@ T.test("a tile that can't grow keeps some health under a power bar taller than i
     local px = DaylightUI.Pixel.Px(f, DaylightUI.Style.BorderPx(f))
     T.truthy(f:GetHeight() - 2 * px - f.power:GetHeight() >= ns.UF.MIN_HEALTH, "health still shows")
     T.truthy(f.power:GetHeight() < 30, "the power bar stops inside the tile")
+end)
+
+T.test("frame angle: each frame follows the Slant angle until given its own", function()
+    local DUI, ns = stub.Load({ module = true, before = function()
+        stub.units.player = { name = "Daylight", isPlayer = true, class = "WARRIOR", health = 50, maxHealth = 50 }
+        stub.units.target = { name = "Wolf", class = "WARRIOR", health = 40, maxHealth = 40, level = 10 }
+    end })
+    stub.RunTimers()
+    local Pixel = DUI.Pixel
+    local function set(key, v) DUI:Set("UnitFrames", key, v); stub.RunTimers() end
+    local pf, tf = ns.frames.player, ns.frames.target
+    local function cutOf(f, unit, k) return Pixel.Snap(f, DUI:Get("UnitFrames", unit .. ".height") * k) end
+    -- Untouched, every frame leans at the shared angle, and follows it.
+    set("look.slant", 0.3)
+    T.eq(pf.cut, cutOf(pf, "player", 0.3), "player follows the Slant angle")
+    T.eq(tf.cut, cutOf(tf, "target", 0.3), "target follows the Slant angle")
+    -- The player's own angle changes the player alone, its name tab too.
+    set("player.lean", 0.6)
+    T.eq(pf.cut, cutOf(pf, "player", 0.3), "a lean without its switch is ignored")
+    set("player.ownAngle", true)
+    T.eq(pf.cut, cutOf(pf, "player", 0.6), "player at its own angle")
+    T.eq(pf.slope, 0.6)
+    T.eq(tf.cut, cutOf(tf, "target", 0.3), "the target still follows the Slant angle")
+    local sl = DUI.Style.GetSlant(pf.tab)
+    if sl and sl.cut > 0 then
+        T.eq(sl.cut, Pixel.Snap(pf, pf.tabHeight * 0.6), "the name tab leans with its frame")
+    end
+    -- The shared angle moving later leaves the player's own alone.
+    set("look.slant", 0.4)
+    T.eq(pf.cut, cutOf(pf, "player", 0.6), "own angle kept")
+    T.eq(tf.cut, cutOf(tf, "target", 0.4), "the target follows the new Slant angle")
+    -- Back to following.
+    set("player.ownAngle", false)
+    T.eq(pf.cut, cutOf(pf, "player", 0.4), "follows again")
+    -- Every frame with angled ends has the pair, and raid sizes copy it.
+    for _, k in ipairs(ns.END_FRAMES) do
+        T.eq(ns.DEFAULTS[k].ownAngle, false, k)
+        T.eq(ns.DEFAULTS[k].lean, 0.21, k)
+    end
+    T.eq(ns.DEFAULTS.raid20.ownAngle, false, "raid 20 copies it")
+    T.eq(ns.DEFAULTS.arena.ownAngle, false, "the PvP frames copy it")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("frame angle: raid tiles at their own angle nest by it", function()
+    local _, ns = stub.Load({ module = true })
+    local cfg = { height = 40, slant = true, slantOuter = true, slantUnderOuter = true, ownAngle = true, lean = 0.5 }
+    local spec = { unit = "raid1", slant = "right", group = true }
+    T.eq(ns.Group.NestCut(cfg, spec), DaylightUI.Pixel.Snap(UIParent, 40 * 0.5))
+end)
+
+-- The game's player frame counts the PvP flag down under its icon once the
+-- flag is on its way off (after guards flag you, say). Daylight UI kept the
+-- icon and dropped the countdown.
+T.test("the player frame counts down the PvP flag's timer like the game's own", function()
+    local _, ns = stub.Load({ module = true })
+    stub.RunTimers()
+    local f = ns.frames.player
+    stub.units.player = stub.units.player or { name = "X", isPlayer = true, class = "MAGE" }
+    stub.units.player.pvp, stub.units.player.faction = true, "Horde"
+    stub.FireEvent("UNIT_FACTION", "player")
+    stub.RunTimers()
+    local fs = f.status.pvpTimer
+    T.truthy(fs, "the player frame has a countdown")
+    T.falsy(fs:IsShown(), "no countdown while the flag stays on")
+    -- The flag starts running out: 87 seconds left.
+    stub.pvpTimer = 87000
+    stub.FireEvent("PVP_TIMER_UPDATE", "player")
+    T.truthy(fs:IsShown(), "shown once the timer runs")
+    T.eq(fs:GetText(), "87")
+    stub.Advance(10)
+    stub.RunTickers()
+    T.eq(fs:GetText(), "77", "counts down on its own")
+    -- Attacking again stops the timer: the flag stays on.
+    stub.pvpTimer = nil
+    stub.FireEvent("PVP_TIMER_UPDATE", "player")
+    T.isnil(f.status.pvpTicker, "nothing ticks while the timer isn't running")
+    -- Runs out on its own.
+    stub.pvpTimer = 5000
+    stub.FireEvent("PVP_TIMER_UPDATE", "player")
+    stub.Advance(6)
+    stub.RunTickers()
+    T.isnil(f.status.pvpTicker, "stops when it reaches zero")
+    -- No countdown under a free-for-all flag, as in the game.
+    stub.units.player.ffa = true
+    stub.pvpTimer = 60000
+    stub.FireEvent("UNIT_FACTION", "player")
+    stub.RunTimers()
+    T.isnil(f.status.pvpEnd, "free-for-all: no countdown")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

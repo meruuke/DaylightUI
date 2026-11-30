@@ -92,6 +92,12 @@ function UF.AngleOf(own, v)
     return UF.SLANT
 end
 
+-- A unit frame's angle (cut per height), from its own settings table.
+function UF.FrameSlope(cfg)
+    if type(cfg) ~= "table" then return UF.SLANT end
+    return UF.AngleOf(cfg.ownAngle, cfg.lean)
+end
+
 -- Which angled ends lean under (bottom corner out), for Style.Slant's under:
 -- right and left say which ends are angled, flipRight and flipLeft which flip.
 function UF.UnderOf(right, left, flipRight, flipLeft)
@@ -151,6 +157,23 @@ function UF.HangEnds(f, total, ref, fH)
     return ends, cut
 end
 
+-- How far a bar inside a hung piece must stop short of the piece's end_ so a
+-- full bar ends where the angled edge does. The edge carries on the frame's
+-- slope, so this far down it is well inside the piece's own width: a fill run
+-- to the piece's border filled its last stretch out of sight, and a cast bar
+-- looked done before the cast was. ref, ends, cut: from UF.HangEnds; top: how
+-- far below the frame's top the bar's top edge is; T: the piece's border.
+function UF.HangFillInset(ref, ends, cut, end_, top, T)
+    if not ref or not UF.HasEnd(ends, end_) or type(cut) ~= "number" or cut <= 0 then return 0 end
+    local total = ref.height
+    if type(total) ~= "number" or total <= 0 then return 0 end
+    local drop = (type(ref.drop) == "table" and ref.drop[end_]) or 0
+    -- Style.LayoutSlant keeps the contents a border's width in, measured square
+    -- to the edge, so a little more across.
+    local inner = T * math.sqrt(total * total + cut * cut) / total
+    return math.max(0, inner + cut * math.max(0, top - drop) / total - T)
+end
+
 -- Whether ends (Style.Slant's side) includes end_.
 function UF.HasEnd(ends, end_) return ends == "both" or (type(end_) == "string" and ends == end_) end
 
@@ -161,7 +184,10 @@ function UF.HasEnd(ends, end_) return ends == "both" or (type(end_) == "string" 
 -- keeps that end's clip alone. Run before the frame's Style.Slant.
 function UF.ClipToStart(f)
     local start = f.growLeft and "right" or "left"
-    if f.dotVeil then Style.ClipSpan(f.dotVeil.bar:GetStatusBarTexture(), nil, nil, start) end
+    if f.dotVeil then
+        Style.ClipSpan(f.dotVeil.bar:GetStatusBarTexture(), nil, nil, start)
+        Style.ClipSpan(f.dotVeil.wedge, nil, nil, start)
+    end
     if f.cost then Style.ClipSpan(f.cost:GetStatusBarTexture(), nil, nil, start) end
 end
 
@@ -229,8 +255,24 @@ UF.RING_LIT_FILE = DUI.MEDIA .. "portrait-band-lit.png"
 -- (red band, sweep, pulse, arrival light) uses the same file, so each fits
 -- whichever ring is picked.
 UF.RING_WIDTHS = { thin = 0.85, normal = 0.772, thick = 0.68 }
-UF.RING_WIDTH_NAMES = { thin = "Thin", normal = "Normal", thick = "Thick" }
-UF.RING_WIDTH_ORDER = { "thin", "normal", "thick" }
+UF.RING_WIDTH_NAMES = { none = "None", hairline = "Hairline", thin = "Thin", normal = "Normal", thick = "Thick" }
+UF.RING_WIDTH_ORDER = { "none", "hairline", "thin", "normal", "thick" }
+-- Hairline and None have no art: the ring is a solid shape in the ring's color
+-- under the picture, one screen pixel of it showing round the edge (none for
+-- None). A wide or tall square is drawn that way too, at its thickness's width.
+UF.FLAT_WIDTHS = { hairline = 1, none = 0 }
+-- A square portrait's box (<frame>.portraitBox): its width over its height.
+-- The height stays the square's, so the frame's top and bottom are untouched.
+UF.PORTRAIT_BOXES = { square = "Square", wide = "Wide", tall = "Tall" }
+UF.PORTRAIT_BOX_ORDER = { "square", "wide", "tall" }
+UF.BOX_WIDTH = { square = 1, wide = 1.35, tall = 0.75 }
+UF.SOLID_FILE = "Interface\\Buttons\\WHITE8x8"
+-- The classic ring's soft shadow was drawn for the frame shadow's default
+-- size, so it grows and shrinks with the frame's own from there.
+UF.SHADOW_BASE_PX = 4
+-- A 3D model on a portrait at the frame's right end turns this far (radians)
+-- toward the bar, as its 2D face is mirrored.
+UF.MODEL_TURN = 0.45
 -- art: a square shape's art name (UF.ShapeArt), nil for the round ring.
 function UF.RingFiles(width, line, art)
     width = UF.RING_WIDTHS[width] and width or "normal"
@@ -681,10 +723,17 @@ local function isSecret(v) return issecretvalue ~= nil and issecretvalue(v) end
 -- secret. Each starts with the frame's angle. A small wedge bar fills the
 -- triangle between the fill's angled edge and the segment's square start. The
 -- wedge's range is 0..1, so any amount fills it and none empties it, with no
--- comparison needed.
+-- comparison needed. With your heals in a color of their own, yours come first
+-- (f.heals) and everyone else's after (f.healsOther). A heal absorb runs back
+-- from the fill's edge over the health, as the game's frames draw it.
 UF.PREDICTION = {
     heals = { color = { 0.55, 0.95, 0.6 }, alpha = 0.5 },
+    ownHeals = { color = { 0.5, 1, 0 }, alpha = 0.5 },           -- the healer role's green
     absorbs = { color = { 0.85, 0.92, 1.0 }, alpha = 0.55 },     -- the overshield's stripes, the same way
+    -- The game's shield stripes are blue art that a color can't tint, so heal
+    -- absorbs wear Daylight UI's white stripes, which take any.
+    healAbsorbs = { color = { Style.INK.BAD[1], Style.INK.BAD[2], Style.INK.BAD[3] }, alpha = 0.55,
+                    stripes = DUI.MEDIA .. "exec-stripes.png" },
 }
 -- An overshield: a shield bigger than the missing health. The part that doesn't
 -- fit runs back over the health from the frame's end, striped like any shield,
@@ -1050,7 +1099,7 @@ function UF.LayoutThreatTag(f, cfg, side)
     local h = tonumber(cfg.threatTagHeight) or 0
     if h <= 0 then h = tonumber(cfg.tabHeight) or UF.TAB_HEIGHT end
     if cfg.threatTagSlant == false then side = nil end
-    local cut = side and Pixel.Snap(f, h * UF.SLANT) or 0
+    local cut = side and Pixel.Snap(f, h * UF.FrameSlope(cfg)) or 0
     local w = Pixel.Snap(f, (tonumber(cfg.threatTagWidth) or UF.THREAT_TAG_W) + cut)
     local nx, ny = tonumber(cfg.threatTagX) or 0, tonumber(cfg.threatTagY) or 0
     tag:ClearAllPoints()
@@ -1193,7 +1242,8 @@ end
 function UF.SetTileName(f, cfg, text)
     -- Clear of each angled end: the inner one (cut) and the outer one, set on its own.
     local ends, _, innerOn, outerOn = UF.FrameEnds(f, cfg)
-    local full = ends and Pixel.Snap(f, cfg.height * UF.SLANT) or 0
+    local slope = UF.FrameSlope(cfg)
+    local full = ends and Pixel.Snap(f, cfg.height * slope) or 0
     local cut, outerCut = innerOn and full or 0, outerOn and full or 0
     local inner = f.spec.slant
     local cutL = inner == "left" and cut or (inner == "right" and outerCut) or 0
@@ -1215,6 +1265,7 @@ function UF.SetTileName(f, cfg, text)
         -- A style with a name row has that row above the frame instead.
         tag = (f.spec.group and not f.nameRow and cfg.nameTag ~= false and UF.TAG_SPOTS[pos]) == true,
         cut = cut > 0 and f.spec.slant or nil,
+        slope = slope,
         flip = innerOn and cfg.slantUnder == true,
     }
     if f.tileName.tag then
@@ -1340,7 +1391,7 @@ local function placeNameTag(f, t)
         tag:SetPoint(L.point, f.health or f, L.relPoint, L.x, L.y)
     end
     -- Angled like the tile, at the same end, leaning the same way.
-    Style.Slant(tag, t.cut, t.cut and Pixel.Snap(f, h * UF.SLANT) or 0, nil,
+    Style.Slant(tag, t.cut, t.cut and Pixel.Snap(f, h * (t.slope or UF.SLANT)) or 0, nil,
         (t.cut and t.flip) and t.cut or nil)
     Style.LayoutShell(Style.GetShell(tag))
     fs:SetPoint("CENTER", tag, "CENTER", 0, 0)
@@ -1465,6 +1516,9 @@ function UF.WriteShell(s, own)
         s.opts.borderPx = own and tonumber(own.borderPx) or nil
         s.opts.cornerPx = own and tonumber(own.cornerPx) or nil
         s.opts.shadowPx = own and tonumber(own.shadowPx) or nil
+        s.opts.borderAlpha = own and tonumber(own.borderAlpha) or nil
+        -- Its own Border color and Shadow color (Style.RestColors).
+        s.opts.colorsFrom = own
     end
     return own and tonumber(own.borderPx) or DUI.DB.General().borderPx
 end
@@ -1478,6 +1532,9 @@ function UF.ApplyShell(f, cfg)
     s.opts.borderPx = own and tonumber(own.borderPx) or base.borderPx
     s.opts.cornerPx = own and tonumber(own.cornerPx) or base.cornerPx
     s.opts.shadowPx = own and tonumber(own.shadowPx) or base.shadowPx
+    s.opts.borderAlpha = own and tonumber(own.borderAlpha) or base.borderAlpha
+    -- Its own Border color and Shadow color (Style.RestColors).
+    s.opts.colorsFrom = own
     local tabPx = UF.TAB_BORDER
     if own then
         local px = tonumber(own.borderPx) or 0
@@ -1498,6 +1555,9 @@ function UF.ApplyShell(f, cfg)
                 ts.opts.cornerPx = own and tonumber(own.cornerPx) or nil
                 ts.opts.shadowPx = nil
             end
+            -- The tab and tags wear the frame's border colors.
+            ts.opts.colorsFrom = own
+            ts.opts.borderAlpha = own and tonumber(own.borderAlpha) or nil
         end
     end
     local ts = f.tab and Style.GetShell(f.tab)
@@ -1600,7 +1660,10 @@ function UF.Layout(f, cfg, text, keepSize)
     -- are the whole shape.
     local ends, under, innerOn, outerOn = UF.FrameEnds(f, cfg)
     local side = innerOn and f.spec.slant or nil
-    local fullCut = ends and Pixel.Snap(f, cfg.height * UF.SLANT) or 0
+    -- Its own angle, or the shared Slant angle. Pieces placed off the frame
+    -- later (the middle cast bar, the swing bars under it) read f.slope.
+    f.slope = UF.FrameSlope(cfg)
+    local fullCut = ends and Pixel.Snap(f, cfg.height * f.slope) or 0
     local cut = side and fullCut or 0
     f.cut = cut
     f.outerCut = outerOn and fullCut or 0
@@ -1935,7 +1998,7 @@ function UF.Layout(f, cfg, text, keepSize)
         if f.tabSlant == "on" then tabSide = f.spec.slant elseif f.tabSlant == "off" then tabSide = nil end
         -- On a flipped end it leans the same way.
         if f.spec.slant then
-            Style.Slant(f.tab, tabSide, tabSide and Pixel.Snap(f, f.tabHeight * UF.SLANT) or 0, nil, UF.FlipAt(f, tabSide))
+            Style.Slant(f.tab, tabSide, tabSide and Pixel.Snap(f, f.tabHeight * f.slope) or 0, nil, UF.FlipAt(f, tabSide))
         end
         Style.LayoutShell(Style.GetShell(f.tab))
         UF.SizeTab(f)
@@ -1949,10 +2012,13 @@ function UF.Layout(f, cfg, text, keepSize)
         -- ring shows elite status instead.
         local outerRight = f.spec.slant == "left"
         f.crest:ClearAllPoints()
-        -- A backdrop has no tab: the badge sits on the frame's own outer corner,
-        -- out of the tab's clip so none of it is cut off.
-        local on = f.backdropOn and f or f.tab
-        f.crest:SetParent(f.backdropOn and f.overlay or f.tabClip)
+        -- With no tab showing (a backdrop, or the name on the bar) the badge sits
+        -- on the frame's own outer corner, out of the tab's clip so none of it is
+        -- cut off. It is the elite's one sign there in a fight, when aggro takes
+        -- the border.
+        local onFrame = f.backdropOn or not f.tab:IsShown()
+        local on = onFrame and f or f.tab
+        f.crest:SetParent(onFrame and f.overlay or f.tabClip)
         f.crest:SetPoint("CENTER", on, "TOP" .. (outerRight and "RIGHT" or "LEFT"), 0, 0)
         f.crest:SetFrameLevel(f.tab:GetFrameLevel() + 4)
         f.crest:SetSize(UF.CREST_SIZE, UF.CREST_SIZE)
@@ -2085,7 +2151,8 @@ end
 -- v is how far around the red reaches (0-1, clockwise from the top), a is the
 -- head's alpha. nil v hides both.
 local function drawFill(p, v, a)
-    if not v then
+    -- A flat ring's line is under the picture: a sweep over it would cover it.
+    if not v or p.flatOn then
         p.fill:Hide()
         p.head:Hide()
         return
@@ -2163,6 +2230,8 @@ function UF.CreatePortrait(f)
     p.threatBand:SetTexture(UF.RING_FILE)
     p.threatBand:SetPoint("CENTER", p, "CENTER", 0, 0)
     p.threatBand:Hide()
+    -- The art ring and band; a flat ring (UF.FlatRing) takes their place.
+    p.ringArt, p.bandArt = p.ring, p.threatBand
     -- Aggro pulse: a light copy of the band breathing over the red, so "on you"
     -- reads differently from a red enemy bar. The animation runs on the glow
     -- frame's alpha, while whether it shows (possibly a secret flag) is set on
@@ -2257,6 +2326,14 @@ function UF.RingShape(f, cfg)
     -- pixel off, the ring drew a pixel wider on one side.
     local off = Pixel.Snap(f, R * UF.PORTRAIT_OUT)
     local shapeArt = UF.ShapeArt(cfg.portraitShape, outerRight)
+    -- A classic portrait on the frame can be nudged off its place (Design
+    -- mode). Set into the frame it can't: the border runs on round it.
+    ring.nudge = not free and not socket and cfg.portraitLook == "classic"
+    if ring.nudge then
+        local nx, ny = Pixel.Snap(f, tonumber(cfg.portraitX) or 0), Pixel.Snap(f, tonumber(cfg.portraitY) or 0)
+        off = off + (outerRight and nx or -nx)
+        y = y + ny
+    end
     -- Set into the frame, the ring is built from the inside out on the classic
     -- ring's radius: the picture keeps its size and the frame's border goes
     -- round the socket's thin line, so a thicker border makes the whole ring a
@@ -2267,6 +2344,11 @@ function UF.RingShape(f, cfg)
     ring.R, ring.Rb, ring.off, ring.shapeArt, ring.y = R, Rb, off, shapeArt, y
     -- A square's half-side, or the ring's radius: how far it reaches each way.
     ring.half = shapeArt and R * UF.SQUARE or R
+    -- Wide and tall squares: how much more (or less) it reaches each way
+    -- along the bar than up and down.
+    local kx = shapeArt == "square" and UF.BOX_WIDTH[cfg.portraitBox] or 1
+    ring.wide = ring.half * (kx - 1)
+    ring.halfW = ring.half + ring.wide
     return ring
 end
 
@@ -2276,7 +2358,7 @@ end
 function UF.RingEdge(f, ring, y)
     local dy = math.abs(y - (f:GetHeight() / 2 + ring.y))
     if dy >= ring.half then return 0 end
-    if ring.shapeArt then return ring.half - ring.off end
+    if ring.shapeArt then return ring.halfW - ring.off end
     return math.sqrt(ring.half * ring.half - dy * dy) - ring.off
 end
 
@@ -2332,24 +2414,32 @@ function UF.LayoutPortrait(f, cfg)
     f.portraitScale = ring.portraitScale
     local socket = ring.socket
     local R, Rb, off, shapeArt, half = ring.R, ring.Rb, ring.off, ring.shapeArt, ring.half
+    local D = ring.wide   -- how much wider than tall each layer is, per side
     f.portraitY = ring.y
-    if f.portraitFree then holder:SetSize(2 * R, 2 * R) end
+    f.portraitNudge = ring.nudge
+    if f.portraitFree then holder:SetSize(2 * R + 2 * D, 2 * R) end
     p.shapeArt = shapeArt
     p.corners = UF.ShapeCorners(shapeArt)
-    f.portraitOverlap = half - off  -- how far the ring reaches over the bar
+    f.portraitOverlap = half + D - off  -- how far the ring reaches over the bar
+    local s = shapeArt and UF.SQUARE or 1
+    local flatPx = UF.FLAT_WIDTHS[cfg.portraitRingWidth]
+    local flat = type(flatPx) == "number" or D ~= 0
+    local at = f.portraitFree and holder or f
+    local px = Pixel.Px(at, 1) / s   -- one screen pixel, in the radius's terms
     local Rk, ratio, inner
     if socket then
-        Rk, ratio, inner = ns.Socket.RingSize(Rb, cfg.portraitRingWidth)
+        Rk, ratio, inner = ns.Socket.RingSize(Rb, cfg.portraitRingWidth, px)
         f.ringFile, f.ringLitFile = ns.Socket.RingFiles(cfg.portraitRingWidth, shapeArt)
         -- The black gap between the picture and the line is a share of the
         -- ring, under a pixel at normal sizes: the picture's soft edge then
         -- lay over it and bright art showed there as loose specks. Keep it
         -- whole screen pixels wide.
-        local gap = Pixel.Px(f.portraitFree and holder or f, ns.Socket.GAP_PX) / (shapeArt and UF.SQUARE or 1)
+        local gap = Pixel.Px(at, ns.Socket.GAP_PX) / s
         inner = math.min(inner, Rk * ratio - gap)
     else
         Rk = R
         f.ringFile, f.ringLitFile, ratio = UF.RingFiles(cfg.portraitRingWidth, cfg.portraitRingLine, shapeArt)
+        if flatPx then ratio = 1 - flatPx * px / Rk end
         inner = Rk * ratio
     end
     local k = Rk / R
@@ -2361,12 +2451,13 @@ function UF.LayoutPortrait(f, cfg)
     -- sized from the ring and never rounded on its own: rounding it moved the
     -- opening a fraction of a pixel off the ring and a sliver of dragon showed
     -- beside it.
-    p.ring:SetSize(art, art)
+    p.ringArt:SetSize(art, art)
     if shapeArt then
         -- A square elite wears a gold frame with corner thorns, drawn in the
-        -- band's image size, one for each end like the band.
+        -- band's image size, one for each end like the band; stretched with a
+        -- wide or tall box.
         p.elite:SetTexture(DUI.MEDIA .. "portrait-" .. shapeArt .. "-elite.png")
-        p.elite:SetSize(art, art)
+        p.elite:SetSize(art * (half + D) / half, art)
         p.elite:SetTexCoord(0, 1, 0, 1)
     else
         -- The dragon wraps the outer side. Drawn for a ring on the right, mirrored
@@ -2388,55 +2479,61 @@ function UF.LayoutPortrait(f, cfg)
     end
     f.ownDragon = f.spec.unit == "player" and cfg.portraitDragon == true
     f.dragonColor = cfg.portraitDragonColor
-    p.threatBand:SetSize(art, art)
+    p.bandArt:SetSize(art, art)
     p.pulse:SetSize(art, art)
     p.fill:SetSize(art, art)
     p.head:SetSize(0.8 * Rk, 0.8 * Rk)
     p.radius = half * k * (1 + ratio) / 2   -- the band's middle
     -- The bezel reaches the ring's opening (a thin ring's opening is wider than
     -- the bezel, and a 3D model's corners showed in the gap), and the model's
-    -- straight edges stay where the bezel is solid.
-    local rimOuter = math.max(UF.RIM_OUTER, ratio - 0.01)
+    -- straight edges stay where the bezel is solid. A flat ring's line is
+    -- under the model, so there the model stops at the opening.
+    local rimOuter = flat and ratio or math.max(UF.RIM_OUTER, ratio - 0.01)
     p.rim:SetSize(2 * Rk * rimOuter, 2 * Rk * rimOuter)
     p.model:ClearAllPoints()
+    -- How big the ring's soft shadow is next to the one it was drawn with.
+    local shadowK = UF.RingShadow(f, cfg)
+    local edge = flat and 0 or 2
     if shapeArt then
         -- The opening is the outer shape scaled down, so one image of it
         -- fills its box (the mask and the dark backing); the glow image holds
-        -- the shape at half its size.
-        local hole = DUI.MEDIA .. "portrait-" .. shapeArt .. "-hole.png"
+        -- the shape at half its size. A wide or tall box is a plain rectangle.
+        local hole = D ~= 0 and UF.SOLID_FILE or DUI.MEDIA .. "portrait-" .. shapeArt .. "-hole.png"
         local glow = DUI.MEDIA .. "portrait-" .. shapeArt .. "-glow.png"
         local box = 2 * inner * UF.SQUARE
         p.mask:SetTexture(hole, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
         p.disc:SetTexture(hole)
         p.shadow:SetTexture(glow)
         p.halo:SetTexture(glow)
-        p.mask:SetSize(box, box)
-        p.disc:SetSize(box + 2, box + 2)
+        p.mask:SetSize(box + 2 * D, box)
+        p.disc:SetSize(box + edge + 2 * D, box + edge)
         if socket then
             -- Black from the frame's band in to the picture: the gap and the
             -- hairlines on either side of the socket's thin line.
             local back = 2 * math.max(0, half - ns.Socket.Inset(f))
-            p.disc:SetSize(back, back)
+            p.disc:SetSize(back + 2 * D, back)
         end
-        p.shadow:SetSize(4.2 * half, 4.2 * half)
-        p.halo:SetSize(UF.SQUARE_HALO * half, UF.SQUARE_HALO * half)
+        local shadow = half * (2 + 2.2 * (shadowK or 0))
+        p.shadow:SetSize(shadow + 2 * D, shadow)
+        p.halo:SetSize(UF.SQUARE_HALO * half + 2 * D, UF.SQUARE_HALO * half)
         p.haloPeak = UF.HALO_ALPHA * UF.SQUARE_HALO_DIM
         -- A model can't be masked: it fills the opening's straight part, its
         -- edges under the band. Angled trims the tucked-in corner's side.
         local trim = shapeArt == "square" and 0 or UF.SQUARE_LEAN * box
-        p.model:SetSize(box - trim, box)
+        p.model:SetSize(box - trim + 2 * D, box)
         p.model:SetPoint("CENTER", p, "CENTER", (outerRight and -trim or trim) / 2, 0)
-        p.classSize = UF.CLASS_ICON_FILL * inner * UF.SQUARE
-        p.faceSize = box
+        p.classSize = UF.CLASS_ICON_FILL * (inner * UF.SQUARE + math.max(0, D))
+        p.faceW, p.faceH = box + 2 * D, box
     else
         p.mask:SetTexture(DUI.MEDIA .. "crest-disc.png", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
         p.disc:SetTexture(DUI.MEDIA .. "crest-disc.png")
         p.shadow:SetTexture(DUI.MEDIA .. "crest-glow.png")
         p.halo:SetTexture(DUI.MEDIA .. "crest-glow.png")
-        p.shadow:SetSize(2.6 * R, 2.6 * R)
+        local shadow = R * (2 + 0.6 * (shadowK or 0))
+        p.shadow:SetSize(shadow, shadow)
         p.halo:SetSize(UF.HALO_SIZE * R, UF.HALO_SIZE * R)
         p.haloPeak = UF.HALO_ALPHA
-        p.disc:SetSize(2 * inner + 2, 2 * inner + 2)
+        p.disc:SetSize(2 * inner + edge, 2 * inner + edge)
         if socket then
             local back = 2 * math.max(0, R - ns.Socket.Inset(f))
             p.disc:SetSize(back, back)
@@ -2448,14 +2545,18 @@ function UF.LayoutPortrait(f, cfg)
         -- The model's corners reach just under the ring's outer edge.
         -- Never past the ring's outer edge, where the frame's band begins.
         local side = 2 * Rk * math.min(1 / math.sqrt(2), math.max(0.97 / math.sqrt(2), UF.RIM_SOLID * rimOuter + 0.001))
+        if flat then side = side * ratio end
         p.model:SetSize(side, side)
         p.model:SetPoint("CENTER", p, "CENTER", 0, 0)
         p.classSize = UF.CLASS_ICON_FILL * inner
-        p.faceSize = 2 * inner
+        p.faceW, p.faceH = 2 * inner, 2 * inner
     end
+    local swapped = UF.FlatRing(f, p, flat and {
+        file = D ~= 0 and UF.SOLID_FILE or shapeArt and DUI.MEDIA .. "portrait-" .. shapeArt .. "-hole.png" or ns.Socket.DISC,
+        outer = 2 * Rk * s, inside = 2 * Rk * ratio * s, wide = 2 * D, line = flatPx ~= 0 } or nil)
     -- The band in the art just picked, even on a frame with no unit to paint
     -- yet. UF.PaintRing colors it (and picks the lit art) on the next update.
-    if p.bandFile ~= f.ringFile then
+    if swapped or p.bandFile ~= f.ringFile then
         p.bandFile = f.ringFile
         p.ring:SetTexture(f.ringFile)
         p.fillFile = f.ringFile
@@ -2464,11 +2565,11 @@ function UF.LayoutPortrait(f, cfg)
         p.fill:SetSwipeTexture(f.ringFile)
     end
     -- One shadow: the socket's, under the join, replaces the ring's own.
-    p.shadow:SetShown(not socket)
+    p.shadow:SetShown(not socket and type(shadowK) == "number")
     -- The socket's black backing reaches out to the frame's band, so the aggro
     -- glow goes above it there, or the backing hides it right round the ring.
     p.halo:SetDrawLayer("BACKGROUND", socket and 1 or -7)
-    local geo = socket and { R = R, half = half, off = off, outerRight = outerRight, shapeArt = shapeArt,
+    local geo = socket and { R = R, half = half, wide = D, off = off, outerRight = outerRight, shapeArt = shapeArt,
         opening = shapeArt and inner * UF.SQUARE or inner, free = f.portraitFree } or nil
     p:Show()
     if f.portraitFree then
@@ -2479,22 +2580,77 @@ function UF.LayoutPortrait(f, cfg)
         return
     end
     -- The tab starts clear of the ring, and the ring is clickable like the frame.
-    f.ringInset = half - off
+    f.ringInset = half + D - off
     f.tabInset = f.ringInset + 8
-    local reach = half + off
+    local reach = math.max(0, half + D + off)
     f.ringReach = reach   -- how far the ring reaches past the outer end
     -- The shell's corner caps sit above the ring (Style.Shell's s.over). At the
     -- ring's end they're removed once the ring reaches past the corner's curve
     -- along the bar's top and bottom edges (a small ring leaves them showing).
     -- A square's inner side is straight, so it covers them all the way down.
-    local edge = f:GetHeight() / 2 + math.abs(f.portraitY)
+    local top = f:GetHeight() / 2 + math.abs(f.portraitY)
     local corner = Pixel.Px(f, shell and shell.opts.cornerPx or DUI:Get("general", "cornerPx") or 0)
-    local along = shapeArt and half or math.sqrt(math.max(0, R * R - edge * edge))
-    if shell and half > edge and along - off >= corner then
+    local along = shapeArt and (half + D) or math.sqrt(math.max(0, R * R - top * top))
+    if shell and half > top and along - off >= corner then
         shell.opts.coveredEnd = outerRight and "right" or "left"
     end
     ns.Socket.Layout(f, geo)
     UF.SetHitRect(f, outerRight and 0 or -reach, outerRight and -reach or 0)
+end
+
+-- How big the classic ring's soft shadow is next to the one it was drawn
+-- with: the frame's shadow size over the default. nil = no shadow. A profile
+-- from before it followed the frame keeps the old one (portraitShadowFixed).
+function UF.RingShadow(f, cfg)
+    if cfg.portraitShadowFixed == true then return 1 end
+    local shell = Style.GetShell(f)
+    local S = tonumber(shell and shell.opts.shadowPx) or tonumber(DUI:Get("general", "shadowPx")) or UF.SHADOW_BASE_PX
+    if S <= 0 then return nil end
+    return S / UF.SHADOW_BASE_PX
+end
+
+-- A ring with no art (hairline, none, a wide or tall box): a solid shape in
+-- the ring's color under the picture with the black opening over it, so only
+-- the line round the edge shows; the red aggro band is the same shape. The
+-- ring and band the rest of the code paints are swapped for these.
+-- spec = { file, outer, inside, wide, line }, nil for the art ring. Returns
+-- whether the ring changed between the two.
+function UF.FlatRing(f, p, spec)
+    local was = p.flatOn
+    if not spec then
+        p.flatOn, p.noRing = nil, nil
+        p.ring, p.threatBand = p.ringArt, p.bandArt
+        p.ringArt:Show()
+        p.pulse:Show()
+        if p.flat then p.flat:Hide(); p.flatRed:Hide(); p.flatIn:Hide() end
+        return was == true
+    end
+    if not p.flat then
+        p.flat = p:CreateTexture(nil, "BACKGROUND", nil, 2)
+        p.flatRed = p:CreateTexture(nil, "BACKGROUND", nil, 3)
+        p.flatIn = p:CreateTexture(nil, "BACKGROUND", nil, 4)
+        for _, t in ipairs({ p.flat, p.flatRed, p.flatIn }) do
+            t:SetPoint("CENTER", p, "CENTER", 0, 0)
+            t:Hide()
+        end
+    end
+    p.flatOn = true
+    p.noRing = not spec.line or nil
+    p.bandArt:Hide()
+    p.ring, p.threatBand = p.flat, p.flatRed
+    p.ringArt:Hide()
+    -- The pulse's light would lie over the picture: the halo breathes alone.
+    p.pulse:Hide()
+    f.ringFile, f.ringLitFile = spec.file, spec.file
+    p.flat:SetSize(spec.outer + spec.wide, spec.outer)
+    p.flatRed:SetSize(spec.outer + spec.wide, spec.outer)
+    p.flatIn:SetSize(spec.inside + spec.wide, spec.inside)
+    p.flatIn:SetTexture(spec.file)
+    p.flatIn:SetVertexColor(0.02, 0.02, 0.02, 1)
+    p.flat:SetShown(spec.line)
+    p.flatIn:SetShown(spec.line)
+    if not spec.line then p.flatRed:Hide() end
+    return not was
 end
 
 -- The portrait at scale s (popping in as the frame arrives), its middle where
@@ -2771,15 +2927,35 @@ function UF.UpdatePortrait(f)
         DUI.SafeCall(p.model.SetUnit, p.model, u)
         DUI.SafeCall(p.model.SetPortraitZoom, p.model, 1)
         DUI.SafeCall(p.model.SetCamDistanceScale, p.model, UF.MODEL_CLOSER)
+        -- At the frame's right end the model turns toward its bar.
+        DUI.SafeCall(p.model.SetFacing, p.model, f.spec.slant == "left" and -UF.MODEL_TURN or 0)
         UF.FollowModels(f)
         return
     end
     p.model:Hide()
     p.rim:Hide()
     DUI.SafeCall(SetPortraitTexture, p.icon, u)
-    Style.CropIcon(p.icon)
-    p.icon:SetSize(p.faceSize, p.faceSize)
+    UF.FaceCoords(p, f.spec.slant == "left")
+    p.icon:SetSize(p.faceW, p.faceH)
     p.icon:Show()
+end
+
+-- The face cropped like an icon, then to the opening's shape so a wide or
+-- tall box isn't stretched; a portrait at the frame's right end is mirrored
+-- so the face looks toward its bar, as the class icon does.
+function UF.FaceCoords(p, mirror)
+    local c = Style.ICON_CROP
+    local l, r, t, b = c[1], c[2], c[3], c[4]
+    local w, h = p.faceW or 1, p.faceH or 1
+    if w > h then
+        local cut = (b - t) * (1 - h / w) / 2
+        t, b = t + cut, b - cut
+    elseif h > w then
+        local cut = (r - l) * (1 - w / h) / 2
+        l, r = l + cut, r - cut
+    end
+    if mirror then l, r = r, l end
+    p.icon:SetTexCoord(l, r, t, b)
 end
 
 -- Name on the bar: inside the health bar at the portrait's end, with the raid
@@ -3003,7 +3179,7 @@ local function striped(f)
 end
 
 local function predictionBar(f, kind)
-    if kind == "absorbs" then return striped(f) end
+    if kind ~= "heals" then return striped(f) end
     local s = Style.Bar(f, "seamless", UF.MediaOf(f.spec).bars.health)
     Style.BarBack(s):Hide()
     return s
@@ -3034,17 +3210,33 @@ end
 
 function UF.CreatePrediction(f)
     f.heals = segment(f, "heals", 1)
+    f.healsOther = segment(f, "heals", 1)
+    f.healsOther:Hide()
+    f.healsOther.wedge:Hide()
     f.absorbs = segment(f, "absorbs", 1)
+    local ha = predictionBar(f, "healAbsorbs")
+    ha:SetFrameLevel(f.health:GetFrameLevel() + 1)
+    ha:SetMinMaxValues(0, 1)
+    ha:SetValue(0)
+    ha:Hide()
+    f.healAbsorbs = ha
     UF.CreateOvershield(f)
     -- The bars are as long as the health bar and kept in sync whenever it
     -- resizes, so one laid out before its tile had a size (0 px) still shows.
     f.health:HookScript("OnSizeChanged", function(bar, w, h)
         if bar:GetOrientation() == "VERTICAL" then
-            f.heals:SetHeight(h); f.absorbs:SetHeight(h)
+            f.heals:SetHeight(h); f.healsOther:SetHeight(h); f.absorbs:SetHeight(h); f.healAbsorbs:SetHeight(h)
         else
-            f.heals:SetWidth(w); f.absorbs:SetWidth(w)
+            f.heals:SetWidth(w); f.healsOther:SetWidth(w); f.absorbs:SetWidth(w); f.healAbsorbs:SetWidth(w)
         end
     end)
+end
+
+-- The bars chained off the fill's end: the heals (yours, then everyone
+-- else's when they're apart), then the shield.
+local function chainOf(f)
+    if f.splitHeals then return { f.heals, f.healsOther, f.absorbs } end
+    return { f.heals, f.absorbs }
 end
 
 function UF.CreateOvershield(f)
@@ -3075,7 +3267,7 @@ end
 local function layoutPredictionVertical(f)
     local h = f.health:GetHeight()
     local anchor = f.health:GetStatusBarTexture()
-    for _, s in ipairs({ f.heals, f.absorbs }) do
+    for _, s in ipairs(chainOf(f)) do
         s:ClearAllPoints()
         s:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 0)
         s:SetPoint("BOTTOMRIGHT", anchor, "TOPRIGHT", 0, 0)
@@ -3105,8 +3297,18 @@ local function layoutPredictionVertical(f)
         o.glow:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
         o:SetShown(f.predictAbsorbs and f.overshieldOn)
     end
+    -- A heal absorb comes down from the fill's top.
+    local ha, fill = f.healAbsorbs, f.health:GetStatusBarTexture()
+    ha:ClearAllPoints()
+    ha:SetPoint("TOPLEFT", fill, "TOPLEFT", 0, 0)
+    ha:SetPoint("TOPRIGHT", fill, "TOPRIGHT", 0, 0)
+    ha:SetHeight(h)
+    ha:SetOrientation("VERTICAL")
+    ha:SetReverseFill(true)
     f.heals:SetShown(f.predictHeals)
+    f.healsOther:SetShown(f.predictHeals and f.splitHeals)
     f.absorbs:SetShown(f.predictAbsorbs)
+    ha:SetShown(f.healAbsorbsOn)
 end
 
 -- The shield's texture per the Colors page: stripes (the default, and the
@@ -3123,7 +3325,13 @@ end
 -- wedge bars follow the shield, and so does the overshield unless the Colors
 -- page gives it its own color (overshieldPaint) or texture (overshieldStyle).
 -- Also stores on the frame whether it shows (overshield) and which end it fills
--- from (overshieldReverse), for LayoutPrediction.
+-- from (overshieldReverse), whether your heals are apart (splitHeals) and
+-- whether it shows heal absorbs (healAbsorbsOn, only with its heals on), for
+-- LayoutPrediction and UpdatePrediction.
+local function paintSegment(s, c, a)
+    s:SetStatusBarColor(c[1], c[2], c[3], a)
+    s.wedge:SetStatusBarColor(c[1], c[2], c[3], a)
+end
 function UF.StylePrediction(f)
     local c = UF.colors or {}
     local P = UF.PREDICTION
@@ -3133,11 +3341,28 @@ function UF.StylePrediction(f)
     f.overshieldOn = c.overshield ~= false
     f.overhealOn = c.overheal ~= false
     f.overshieldReverse = c.overshieldReverse == true
+    f.splitHeals = c.ownHealPaint == "custom"
+    f.healAbsorbsOn = c.healAbsorbs == true and f.predictHeals == true
     if f.heals then
-        f.heals:SetStatusBarColor(hc[1], hc[2], hc[3], P.heals.alpha)
-        f.heals.wedge:SetStatusBarColor(hc[1], hc[2], hc[3], P.heals.alpha)
+        if f.splitHeals then
+            paintSegment(f.heals, type(c.ownHealColor) == "table" and c.ownHealColor or P.ownHeals.color, P.ownHeals.alpha)
+            paintSegment(f.healsOther, hc, P.heals.alpha)
+        else
+            paintSegment(f.heals, hc, P.heals.alpha)
+        end
     end
     local file, tile = UF.ShieldTexture(c.absorbStyle)
+    if f.healAbsorbsOn then
+        local hac = type(c.healAbsorbColor) == "table" and c.healAbsorbColor or P.healAbsorbs.color
+        local ha = f.healAbsorbs
+        ha:SetStatusBarColor(hac[1], hac[2], hac[3], P.healAbsorbs.alpha)
+        -- The shield texture setting, but white stripes for the game's blue ones.
+        local hf, ht = file, tile
+        if hf == UF.OVERSHIELD.stripes then hf = P.healAbsorbs.stripes end
+        local tex = ha:GetStatusBarTexture()
+        tex:SetTexture(hf, ht and "REPEAT" or nil, ht and "REPEAT" or nil)
+        if tex.SetHorizTile then tex:SetHorizTile(ht); tex:SetVertTile(ht) end
+    end
     local oFile, oTile = file, tile
     local os = c.overshieldStyle
     if type(os) == "string" and os ~= "shield" then oFile, oTile = UF.ShieldTexture(os) end
@@ -3164,7 +3389,7 @@ end
 function UF.LayoutPrediction(f)
     UF.StylePrediction(f)
     if f.health:GetOrientation() == "VERTICAL" then return layoutPredictionVertical(f) end
-    for _, s in ipairs({ f.heals, f.absorbs, f.overshield }) do s:SetOrientation("HORIZONTAL") end
+    for _, s in ipairs({ f.heals, f.healsOther, f.absorbs, f.overshield, f.healAbsorbs }) do s:SetOrientation("HORIZONTAL") end
     local growLeft = f.growLeft
     if type(growLeft) ~= "boolean" then growLeft = f.spec.slant == "left" end
     local lead = growLeft and "LEFT" or "RIGHT"
@@ -3175,7 +3400,7 @@ function UF.LayoutPrediction(f)
     c = edge and c or 0
     local w = f.health:GetWidth()
     local anchor = f.health:GetStatusBarTexture()
-    for _, s in ipairs({ f.heals, f.absorbs }) do
+    for _, s in ipairs(chainOf(f)) do
         s:ClearAllPoints()
         s:SetPoint("TOP" .. back, anchor, "TOP" .. lead, 0, 0)
         s:SetPoint("BOTTOM" .. back, anchor, "BOTTOM" .. lead, 0, 0)
@@ -3216,9 +3441,24 @@ function UF.LayoutPrediction(f)
         o.glow:SetTexCoord(0, 0, 0, 1, 1, 0, 1, 1)
         o:SetShown(f.predictAbsorbs and f.overshieldOn)
     end
+    -- A heal absorb runs from the fill's edge back over it, wearing the fill's
+    -- masks so its start leans with that edge.
+    local ha, fill = f.healAbsorbs, f.health:GetStatusBarTexture()
+    if f.healAbsorbsOn then
+        ha:ClearAllPoints()
+        ha:SetPoint("TOP" .. lead, fill, "TOP" .. lead, 0, 0)
+        ha:SetPoint("BOTTOM" .. lead, fill, "BOTTOM" .. lead, 0, 0)
+        ha:SetWidth(w)
+        ha:SetReverseFill(not growLeft)
+        Style.SameMasks(ha:GetStatusBarTexture(), fill)
+    end
+    local others = f.predictHeals and f.splitHeals
     f.heals:SetShown(f.predictHeals)
+    f.healsOther:SetShown(others)
     f.absorbs:SetShown(f.predictAbsorbs)
+    ha:SetShown(f.healAbsorbsOn)
     f.heals.wedge:SetShown(c > 0 and f.predictHeals)
+    f.healsOther.wedge:SetShown(c > 0 and others)
     f.absorbs.wedge:SetShown(c > 0 and f.predictAbsorbs)
 end
 
@@ -3229,7 +3469,10 @@ function UF.CreateDots(f)
     local Dots = DUI.Dots
     f.dotVeil = Dots.NewVeil(f.health, 1)
     -- Nothing past the frame's own angled end (a reversed fill starts there).
-    if f.spec.slant then Style.Clip(f, f.dotVeil.bar:GetStatusBarTexture(), "inner") end
+    if f.spec.slant then
+        Style.Clip(f, f.dotVeil.bar:GetStatusBarTexture(), "inner")
+        Style.Clip(f, f.dotVeil.wedge, "inner")
+    end
     f.dotSkull = Dots.NewSkull(f.overlay, 18)
     f.dotSkull:SetFrameLevel(f:GetFrameLevel() + 12)   -- above the portrait's ring
     f.health:HookScript("OnSizeChanged", function()
@@ -3297,9 +3540,16 @@ local function setPredictBar(s, max, v)
 end
 
 -- Runs on every health change of every frame and tile, so no tables per call.
-function UF.SetPrediction(f, max, heals, absorbs)
+-- heals is yours alone while your heals are apart, and others is everyone
+-- else's. others and healAbsorbs are only read while their bars are on.
+function UF.SetPrediction(f, max, heals, absorbs, others, healAbsorbs)
     setPredictBar(f.heals, max, heals)
     setPredictBar(f.absorbs, max, absorbs)
+    if f.splitHeals then setPredictBar(f.healsOther, max, others) end
+    if f.healAbsorbsOn then
+        f.healAbsorbs:SetMinMaxValues(0, max)
+        f.healAbsorbs:SetValue(healAbsorbs)
+    end
 end
 
 -- The frame's heal prediction calculator (one per frame, never shared), filled
@@ -3309,7 +3559,10 @@ end
 -- the health's end but never longer than that (a 5 health totem once showed
 -- one a whole frame long). With overheal off the heal stops at the missing
 -- health. Absorbs fit in the missing health, and what doesn't fit is the
--- overshield.
+-- overshield. A heal absorb never runs past the health, and while heal absorbs
+-- show, heals and heal absorbs eat into each other as they will in play; with
+-- them off the calculator keeps the client's own mode. With your heals apart
+-- the calculator is filled with you as the healer.
 UF.HEAL_OVERFLOW = 1.25
 local function filledCalc(f, u)
     if type(CreateUnitHealPredictionCalculator) ~= "function" or type(UnitGetDetailedHealPrediction) ~= "function" then
@@ -3324,6 +3577,10 @@ local function filledCalc(f, u)
         if type(mode) == "number" and calc.SetDamageAbsorbClampMode then DUI.SafeCall(calc.SetDamageAbsorbClampMode, calc, mode) end
         local heal = Enum.UnitIncomingHealClampMode and Enum.UnitIncomingHealClampMode.MissingHealth
         if type(heal) == "number" and calc.SetIncomingHealClampMode then DUI.SafeCall(calc.SetIncomingHealClampMode, calc, heal) end
+        local clamp = Enum.UnitHealAbsorbClampMode and Enum.UnitHealAbsorbClampMode.CurrentHealth
+        if type(clamp) == "number" and calc.SetHealAbsorbClampMode then DUI.SafeCall(calc.SetHealAbsorbClampMode, calc, clamp) end
+        f.healAbsorbModeWas = calc.GetHealAbsorbMode and calc:GetHealAbsorbMode() or nil
+        f.healAbsorbMode = f.healAbsorbModeWas
         f.healCalc = calc
     end
     local overflow = f.overhealOn == false and 1 or UF.HEAL_OVERFLOW
@@ -3331,7 +3588,14 @@ local function filledCalc(f, u)
         DUI.SafeCall(calc.SetIncomingHealOverflowPercent, calc, overflow)
         f.healOverflow = overflow
     end
-    if not DUI.SafeCall(UnitGetDetailedHealPrediction, u, nil, calc) then return nil end
+    local want = f.healAbsorbModeWas
+    if f.healAbsorbsOn then want = Enum.UnitHealAbsorbMode and Enum.UnitHealAbsorbMode.ReducedByIncomingHeals end
+    if type(want) == "number" and f.healAbsorbMode ~= want and calc.SetHealAbsorbMode then
+        DUI.SafeCall(calc.SetHealAbsorbMode, calc, want)
+        f.healAbsorbMode = want
+    end
+    local healer = f.splitHeals and "player" or nil
+    if not DUI.SafeCall(UnitGetDetailedHealPrediction, u, healer, calc) then return nil end
     return calc
 end
 
@@ -3347,14 +3611,31 @@ function UF.Absorbs(f, u, calc)
     return fits, over
 end
 
--- The incoming heal, capped at UF.HEAL_OVERFLOW. May be secret, so it only goes
--- to the bars. Without the calculator, the whole heal.
+-- The incoming heal, capped at UF.HEAL_OVERFLOW, and 0 for others. With your
+-- heals apart: yours, then everyone else's, and with no split to be had the
+-- whole heal as everyone else's. May be secret, so they only go to the bars.
+-- Without the calculator, the whole heal.
 function UF.Heals(f, u, calc)
+    local all
     if calc and calc.GetIncomingHeals then
-        local fits = calc:GetIncomingHeals()
-        if type(fits) ~= "nil" then return fits end
+        local fits, mine, others = calc:GetIncomingHeals()
+        if type(fits) ~= "nil" then
+            if f.splitHeals and type(mine) ~= "nil" and type(others) ~= "nil" then return mine, others end
+            all = fits
+        end
     end
-    return amount(UnitGetIncomingHeals, u)
+    if type(all) == "nil" then all = amount(UnitGetIncomingHeals, u) end
+    if f.splitHeals then return 0, all end
+    return all, 0
+end
+
+-- The heal absorb left after incoming heals, held to the health. May be
+-- secret. Without the calculator, none.
+function UF.HealAbsorbs(calc)
+    if not (calc and calc.GetHealAbsorbs) then return 0 end
+    local v = calc:GetHealAbsorbs()
+    if type(v) == "nil" then return 0 end
+    return v
 end
 
 -- max: the unit's max health when the caller already read it.
@@ -3362,12 +3643,13 @@ function UF.UpdatePrediction(f, max)
     if f.test then return end
     local u = f.unitToken
     -- No "x and amount or 0": an amount may be secret and can't be tested.
-    local heals, absorbs, over = 0, 0, nil
+    local heals, absorbs, over, others, healAbsorbs = 0, 0, nil, 0, 0
     local calc = (f.predictHeals or f.predictAbsorbs) and filledCalc(f, u) or nil
-    if f.predictHeals then heals = UF.Heals(f, u, calc) end
+    if f.predictHeals then heals, others = UF.Heals(f, u, calc) end
     if f.predictAbsorbs then absorbs, over = UF.Absorbs(f, u, calc) end
+    if f.healAbsorbsOn then healAbsorbs = UF.HealAbsorbs(calc) end
     if type(max) == "nil" then max = UnitHealthMax(u) end
-    UF.SetPrediction(f, max, heals, absorbs)
+    UF.SetPrediction(f, max, heals, absorbs, others, healAbsorbs)
     local o = f.overshield
     if o then
         if f.predictAbsorbs and f.overshieldOn ~= false and type(over) ~= "nil" then
@@ -3457,6 +3739,7 @@ function UF.RingFill(f, on, snap)
         return
     end
     p.fillGoal = goal
+    if p.flatOn then snap = true end
     if not on then p.threatBand:Hide(); UF.Pulse(p, nil) end
     local from = p.fillAt
     DUI.Motion.Tween(p, from, goal, snap and 0 or UF.RING_FILL_TIME * math.abs(goal - from), function(v)
@@ -3479,7 +3762,8 @@ end
 -- boolean, which the client's setters turn into aggro or nothing.
 function UF.ApplyThreat(f, level, flag)
     local p = f.portrait
-    local ring = p and p:IsShown()
+    -- With no ring drawn (None) the frame's border or tab takes the color.
+    local ring = p and p:IsShown() and not p.noRing
     local red = UF.THREAT_COLORS.aggro
     if not f.showThreat then level, flag = nil, nil end
     local c = level and UF.THREAT_COLORS[level]
@@ -3704,6 +3988,13 @@ function UF.CreateStatus(f)
     st.icons.level:SetVertexColor(m[1], m[2], m[3], 1)
     local n = UF.PVP_NEUTRAL
     st.icons.pvp:SetVertexColor(n[1], n[2], n[3], 1)
+    -- Your PvP flag's countdown under the crossed swords, like the game's own
+    -- player frame shows once the flag is on its way off (UF.UpdatePvPTimer).
+    if f.spec.unit == "player" then
+        st.pvpTimer = Style.Text(st, Style.SIZE.tiny, "CENTER", UF.MediaOf(f.spec).fonts.name)
+        st.pvpTimer:SetPoint("TOP", st.icons.pvp, "BOTTOM", 0, 2)
+        st.pvpTimer:Hide()
+    end
     -- Units too high to show a level get a skull in the badge instead.
     st.skull = st:CreateTexture(nil, "OVERLAY")
     st.skull:SetTexture(DUI.MEDIA .. "status-skull.png")
@@ -3803,7 +4094,10 @@ function UF.LayoutStatus(f, cfg)
         -- Past the level badge, which sticks out of the outer bottom corner.
         local badge = (f.showLevel ~= false and not f.levelSpot) and icons.level:GetWidth() / 2 or 0
         local gap = out * (badge + UF.BARE_ICON_GAP)
-        icons.leader:SetPoint("TOP" .. inner, f, "TOP" .. outer, gap + ln.x, ln.y)
+        -- The crown is level with the elite badge on the outer top corner.
+        local crest = (f.crest and f.showClassification) and UF.CREST_SIZE / 2 or 0
+        local top = out * (math.max(badge, crest) + UF.BARE_ICON_GAP)
+        icons.leader:SetPoint("TOP" .. inner, f, "TOP" .. outer, top + ln.x, ln.y)
         icons.rest:SetPoint(inner, f, outer, gap, 0)
         icons.pvp:SetPoint("BOTTOM" .. inner, f, "BOTTOM" .. outer, gap, 0)
         icons.level:SetPoint("CENTER", f, "BOTTOM" .. outer, 0, 0)
@@ -3870,6 +4164,40 @@ local function plain(fn, ...)
     return v
 end
 
+-- The PvP flag's countdown: the game's player frame starts it from GetPVPTimer
+-- (milliseconds left) on PVP_TIMER_UPDATE and at login, and shows it only
+-- while the flag icon is up. A quarter-second ticker runs only while it counts.
+local function pvpTick(f)
+    local st = f.status
+    local fs = st.pvpTimer
+    local left = st.pvpEnd and st.pvpEnd - GetTime()
+    if not left or left <= 0 then
+        st.pvpEnd = nil
+        if st.pvpTicker then st.pvpTicker:Cancel(); st.pvpTicker = nil end
+        if fs:IsShown() then DUI.Motion.AlphaTo(fs, 0, DUI.Motion.FAST, true) end
+        return
+    end
+    local s = math.floor(left)
+    if type(SecondsToTimeAbbrev) == "function" then
+        fs:SetFormattedText(SecondsToTimeAbbrev(s))
+    else
+        fs:SetFormattedText("%d", s)
+    end
+    Style.InkText(fs, "pop")
+    if not st.pvpTicker then
+        DUI.Motion.AlphaTo(fs, 1, DUI.Motion.FAST, true)
+        st.pvpTicker = C_Timer.NewTicker(0.25, function() pvpTick(f) end)
+    end
+end
+
+function UF.UpdatePvPTimer(f)
+    local st = f and f.status
+    if not (st and st.pvpTimer) then return end
+    local left = st.pvpOn and plainFlag(IsPVPTimerRunning) and plain(GetPVPTimer)
+    st.pvpEnd = (type(left) == "number" and left > 0) and GetTime() + left / 1000 or nil
+    pvpTick(f)
+end
+
 -- sample: a test mode unit { level, leader, pvp } instead of the real one.
 -- A status icon appearing or disappearing eases (NORMAL) when the same unit's
 -- state changed (animate: resting, a new leader, the PvP flag), and changes
@@ -3888,6 +4216,8 @@ function UF.UpdateStatus(f, sample, animate)
         for _, t in pairs(st.icons) do t:Hide() end
         st.skull:Hide()
         st.levelText:Hide()
+        st.pvpOn = false
+        UF.UpdatePvPTimer(f)
         return
     end
     local u = f.unitToken
@@ -3911,6 +4241,12 @@ function UF.UpdateStatus(f, sample, animate)
     if f.showPvP and pvp then
         local c = (faction and UF.PVP_COLORS[faction]) or UF.PVP_NEUTRAL
         st.icons.pvp:SetVertexColor(c[1], c[2], c[3], 1)
+    end
+    if st.pvpTimer then
+        -- The game shows no countdown with a free-for-all flag or a sample.
+        st.pvpOn = (f.showPvP and pvp and not sample and u == "player"
+            and not plainFlag(UnitIsPVPFreeForAll, u)) or false
+        UF.UpdatePvPTimer(f)
     end
     -- Level: yours in white, anyone else's by how hard they'd be for you.
     local level
@@ -4334,6 +4670,8 @@ function UF.UpdatePower(f, instant)
             local _, class = UnitClass(u)
             shown = class == "DRUID"
         end
+        -- The druid form bars' mana bar takes its place while it shows.
+        if shown and ns.DruidBars and ns.DruidBars.ShowsMana() then shown = false end
         f.altMana:SetShown(shown and true or false)
         if shown then
             f.altMana:SetMinMaxValues(0, UnitPowerMax(u, MANA))
@@ -4542,9 +4880,9 @@ function UF.ApplyCrest(f, c)
             UF.PaintElite(f)
         end
         local tabShown = f.tab:IsShown() or f.backdropOn == true
-        f.crest:SetShown(f.crestShown and not onRing and tabShown)
-        -- With no ring and no tab the badge has nowhere to sit, so the frame's
-        -- own border takes its color.
+        f.crest:SetShown(f.crestShown and not onRing)
+        -- With no ring and no tab the frame's own border takes the badge's color
+        -- too, until aggro paints it.
         local edge = (f.crestShown and not onRing and not tabShown) and UF.CREST_COLORS[kind] or nil
         if edge ~= f.eliteEdge then
             f.eliteEdge = edge
@@ -4737,6 +5075,7 @@ end
 -- that fade with them (f.fadeOf: a free power bar, a portrait on its own). A
 -- party or raid tile on "player" fades by its group's settings.
 local fullPaths = {}   -- unit -> { "<unit>.fade.fullHealth", "<unit>.fade", "<unit>.fade.fullMana" }
+local secretAlpha   -- below, with paintAlpha
 local function setFaded(f, m)
     local owner = f.fadeOf or f
     local u = owner.unitToken
@@ -4756,6 +5095,7 @@ local function setFaded(f, m)
                 if pcall(f.SetAlpha, f, a) then
                     f.paintHow, f.paintA, f.paintB = "full", m, hi
                     f.paintUnit, f.paintMana, f.paintHealth = u, mana, health
+                    secretAlpha(f, hi, true)
                     return
                 end
             end
@@ -4763,12 +5103,22 @@ local function setFaded(f, m)
     end
     f:SetAlpha(m)
     f.paintHow, f.paintA = "plain", m
+    secretAlpha(f, nil, false)
 end
 
--- Your party or raid, the units the game range-checks. Not you, and not your
--- pet, since the check reads pets as out of range even right beside you.
+-- A group member's pet token (raidpet3, partypet1), shown by the raid's pet
+-- tiles. Your own pet's token is "pet", which isn't one.
+local function groupPet(u)
+    if type(u) ~= "string" then return false end
+    return (u:find("^raidpet%d+$") or u:find("^partypet%d$")) and true or false
+end
+
+-- Your party or raid, the units the game range-checks, and their pets. Not
+-- you, and not your pet, since the check reads pets as out of range even
+-- right beside you.
 function UF.InGroup(u)
     if plain(UnitIsUnit, u, "player") == true or plain(UnitIsUnit, u, "pet") == true then return false end
+    if groupPet(u) then return true end
     -- UnitInRaid returns the raid slot number.
     return plain(UnitInParty, u) == true or type(plain(UnitInRaid, u)) == "number"
 end
@@ -4781,7 +5131,7 @@ end
 -- hides the group (a secret UnitInParty/UnitInRaid under restrictions reads false).
 UF.rosterGen = 0
 local function rosterToken(u)   -- u: a plain unit token
-    return u == "player" or u:find("^party%d+$") or u:find("^raid%d+$")
+    return u == "player" or u:find("^party%d+$") or u:find("^raid%d+$") or groupPet(u)
 end
 local function inGroupCached(f, u)
     if f.groupFor == u and f.groupGen == UF.rosterGen then return f.inGroup end
@@ -4856,6 +5206,12 @@ local function readRange(f)
         -- nil means the check was invalid this time, so use the game's check.
         if not isSecret(inRange) and inRange == nil then inRange = nil else checked = true end
     end
+    -- Pets read as out of range to UnitInRange (see UF.InGroup), so without
+    -- a heal to check by a pet tile stays as it is.
+    if not checked and groupPet(u) then
+        f.rangeRead, f.rangeIn = "unchecked", nil
+        return
+    end
     if not checked then inRange, checked = UnitInRange(u) end
     if not isSecret(checked) and checked ~= true then
         f.rangeRead, f.rangeIn = "unchecked", nil
@@ -4892,6 +5248,16 @@ function paintRange(f)
     end
 end
 
+-- A frame whose alpha comes from a secret hides every alpha under it, and the
+-- client draws a bar's multiplied (MOD) colors at full strength whatever the
+-- alpha. cap: the most the alpha can be, so Style.FollowMods can still fade them.
+-- whole: drawn as one picture, for an alpha that may be anywhere up to the cap
+-- (the health curve), which keeps those colors inside the frame's own picture.
+function secretAlpha(f, cap, whole)
+    Style.AlphaCap(f, cap)
+    if not f.fadeOf then DUI.Fade.Whole(f, "full", whole == true) end
+end
+
 function paintAlpha(f)
     local m = UF.CombatAlpha(f)
     -- A piece reads its frame's range answer.
@@ -4906,6 +5272,7 @@ function paintAlpha(f)
     if r == "unchecked" then
         f:SetAlpha(m)
         f.paintHow, f.paintA = "plain", m
+        secretAlpha(f, nil, false)
         return
     end
     local inRange, dim = o.rangeIn, o.rangeAlpha
@@ -4913,20 +5280,41 @@ function paintAlpha(f)
         if f.SetAlphaFromBoolean then
             f:SetAlphaFromBoolean(inRange, m, m * dim)
             f.paintHow, f.paintA, f.paintB, f.paintC = "bool", inRange, m, m * dim
+            secretAlpha(f, m, false)   -- the range dims it below m at most
         else
             f:SetAlpha(m)
             f.paintHow, f.paintA = "plain", m
+            secretAlpha(f, nil, false)
         end
         return
     end
     local a = m * (inRange == true and 1 or dim)
     f:SetAlpha(a)
     f.paintHow, f.paintA = "plain", a
+    secretAlpha(f, nil, false)
 end
 
 function UF.UpdateRange(f)
     readRange(f)
     paintRange(f)
+end
+
+-- A sample's heals, shields and heal absorb (plain numbers of ours) on f's
+-- bars, out of 100. With your heals apart, half the heal is yours. A sample's
+-- overshield is its whole shield where that's more than its missing health.
+function UF.SamplePrediction(f, s)
+    local heals = f.predictHeals and (s.heals or 0) or 0
+    local mine = heals
+    if f.splitHeals then mine = heals / 2 end
+    UF.SetPrediction(f, 100, mine, f.predictAbsorbs and (s.absorbs or 0) or 0, heals - mine, s.healAbsorbs or 0)
+    local o = f.overshield
+    if not o then return end
+    local over = f.predictAbsorbs and f.overshieldOn ~= false and type(s.overshield) == "number"
+    if over then
+        o:SetMinMaxValues(0, 100)
+        o:SetValue(s.overshield)
+    end
+    o:SetAlpha(over and 1 or 0)
 end
 
 -- Draws the frame from f.test, a sample unit (test mode), instead of a real
@@ -4941,7 +5329,7 @@ function UF.ShowSample(f)
     UF.ApplyHiddenClass(f)
     Style.SetBarRange(f.health, 0, 100)
     Style.SetBarValue(f.health, s.health, true)
-    UF.SetPrediction(f, 100, f.predictHeals and (s.heals or 0) or 0, f.predictAbsorbs and (s.absorbs or 0) or 0)
+    UF.SamplePrediction(f, s)
     UF.UpdateDots(f)
     if f.power then
         f.power:SetMinMaxValues(0, 100)
@@ -5030,6 +5418,7 @@ local UNIT_EVENTS = {
         ns.Texts.Update(f, "identity")
     end,
     UNIT_ABSORB_AMOUNT_CHANGED = UF.PredictSoon,
+    UNIT_HEAL_ABSORB_AMOUNT_CHANGED = function(f) if f.healAbsorbsOn then UF.PredictSoon(f) end end,
     PLAYER_FLAGS_CHANGED = function(f) ns.Texts.Update(f, "flags") end,   -- AFK, DND (extra texts)
     UNIT_MODEL_CHANGED = UF.UpdatePortrait,
 }

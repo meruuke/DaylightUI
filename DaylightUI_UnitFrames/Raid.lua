@@ -43,6 +43,8 @@ function Raid.SampleFor(i)
     if i == 4 then s.target = true end   -- your target, shown with its outline
     if i == 4 then s.heals = 20 end
     if i == 9 then s.absorbs = 15 end
+    if i == 5 then s.absorbs, s.overshield = 5, 10 end   -- at 95%: a shield past full
+    if i == 12 then s.healAbsorbs = 15 end
     -- A tank and a healer here and there, not always at the top of a group.
     local roles = { [1] = "TANK", [2] = "HEALER", [9] = "TANK", [7] = "HEALER", [15] = "HEALER",
                     [18] = "TANK", [24] = "HEALER", [33] = "HEALER" }
@@ -316,6 +318,8 @@ function Raid.LayoutNow(d)
     Raid.Pin(cfg)
     Raid.Layout(cfg, text, d.range)
     Raid.PlaceHolder(Raid.laidSize)
+    -- The pets beside it take the same size's setup (RaidPets.lua).
+    if ns.RaidPets then ns.RaidPets.Layout(d) end
 end
 
 -- The holder is as big as the raid size in use, so it's held by the corner
@@ -411,7 +415,10 @@ function Raid.SpotDefault()
     if type(x) ~= "number" or type(y) ~= "number" then return { "TOPLEFT", nil, "TOPLEFT", 20, -220 } end
     return { "CENTER", nil, "CENTER", x, y }
 end
-function Raid.ShowPreview(on) Raid.group:ShowPreview(on) end
+function Raid.ShowPreview(on)
+    Raid.group:ShowPreview(on)
+    if ns.RaidPets then ns.RaidPets.ShowPreview(on) end
+end
 
 local function preview(on)
     local d = db()

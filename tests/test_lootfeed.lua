@@ -419,13 +419,15 @@ T.test("loot feed: background, border and its color follow the settings", functi
     loot("You receive loot: " .. FANG .. ".")
     local r = live(F)[1]
     T.isnil(r.shell.opts.borderColor, "our border by default")
-    DaylightUI:Set("QoL", "lootFeedBorderColor", "quality")
+    DaylightUI:Set("QoL", "lootFeedFrame.borderColor", "quality")
     T.isnil(r.shell.opts.borderColor, "a border color comes with the feed's own look")
     DaylightUI:Set("QoL", "lootFeedFrame.global", false)
+    DaylightUI:Set("QoL", "lootFeedFrame.borderColor", "quality")
     T.near(r.shell.opts.borderColor[2], select(2, DaylightUI.Win.Parts.QualityColor(2)), 0.001, "the item's quality")
-    DaylightUI:Set("QoL", "lootFeedBorderColor", "custom")
-    DaylightUI:Set("QoL", "lootFeedBorderCustom", { 0.1, 0.9, 0.2 })
-    T.eq(r.shell.opts.borderColor[2], 0.9, "the player's own")
+    DaylightUI:Set("QoL", "lootFeedFrame.borderColor", "custom")
+    DaylightUI:Set("QoL", "lootFeedFrame.borderCustom", { 0.1, 0.9, 0.2 })
+    T.isnil(r.shell.opts.borderColor, "no highlight: the shell's own Border color")
+    T.near(select(2, r.shell.border.LEFT:GetVertexColor()), 0.9, 0.001, "the player's own")
     DaylightUI:Set("QoL", "lootFeedBack", false)
     DaylightUI:Set("QoL", "lootFeedFrame.borderAlpha", 0)
     T.truthy(r.shell.opts.noBackground)
@@ -771,5 +773,20 @@ T.test("bar ends: each loot feed end leans either way on its own; the menus show
     T.eq(Style.GetSlant(live(F)[1]).under, "right")
     O.Set(page, left, "straight")
     T.eq(Style.GetSlant(live(F)[1]).side, "right")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("loot feed: the Slant angle leans the ribbons' ends, on ribbons already showing", function()
+    local F = login()
+    loot("You receive loot: " .. FANG .. ".")
+    local r = live(F)[1]
+    local Pixel = DaylightUI.Pixel
+    T.near(DaylightUI.Style.GetSlant(r).cut, Pixel.Snap(r, F.ROW_H * 0.4), 1e-6, "40% by default, as ever")
+    DaylightUI:Set("QoL", "lootFeedAngle", 1)
+    T.near(DaylightUI.Style.GetSlant(live(F)[1]).cut, Pixel.Snap(r, F.ROW_H), 1e-6, "100% on the ribbon already up")
+    loot("You receive loot: " .. FANG .. ".")
+    for _, row in ipairs(live(F)) do
+        T.near(DaylightUI.Style.GetSlant(row).cut, Pixel.Snap(row, F.ROW_H), 1e-6, "and on the next one")
+    end
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

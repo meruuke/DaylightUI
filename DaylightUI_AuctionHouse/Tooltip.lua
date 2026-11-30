@@ -22,17 +22,26 @@ end
 
 -- The item as a link or an item ID: the data's link, else the tooltip's own
 -- item, else the data's ID.
+-- A recipe's tooltip holds the item it makes, and its link can name that
+-- item instead of the recipe: a link that isn't the data's own item gives way
+-- to the data's ID, or the recipe showed the crafted item's price.
 local function itemOf(tip, data)
-    local link = type(data) == "table" and plain(data.hyperlink) or nil
-    if type(link) == "string" then return link end
+    local id = type(data) == "table" and plain(data.id) or nil
+    if type(id) ~= "number" then id = nil end
+    local function own(link)
+        if type(link) ~= "string" then return nil end
+        local linked = tonumber(link:match("item:(%d+)"))
+        if id and linked and linked ~= id then return nil end
+        return link
+    end
+    local link = own(type(data) == "table" and plain(data.hyperlink) or nil)
+    if link then return link end
     if type(tip.GetItem) == "function" then
         local _, got = tip:GetItem()
-        got = plain(got)
-        if type(got) == "string" then return got end
+        got = own(plain(got))
+        if got then return got end
     end
-    local id = type(data) == "table" and plain(data.id) or nil
-    if type(id) == "number" then return id end
-    return nil
+    return id
 end
 
 -- True when a left text of the tooltip already reads `text`: the post-calls
@@ -284,4 +293,53 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall
     if Enum.TooltipDataType.Spell then
         TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Spell, Tooltip.OnSpell)
     end
+end
+
+-- What the game's own Auction House adds under an auction's item tooltip:
+-- who sells it, how long it has left, and whether you hold its bid.
+-- Added to tip after the item's own lines. a: owners (names; "player" is you), totalOwners, timeLeft (the band),
+-- auctionID and bidder (gear's high bidder, a GUID).
+Tooltip.LEFT = { [0] = L["Under 30 minutes"], [1] = L["30 minutes to 2 hours"],
+    [2] = L["2 to 12 hours"], [3] = L["Over 12 hours"] }
+Tooltip.SHOWN_SELLERS = 3
+
+local function isMe(guid)
+    local me = UnitGUID and UnitGUID("player")
+    if issecretvalue and (issecretvalue(me) or issecretvalue(guid)) then return false end
+    return me ~= nil and guid == me
+end
+
+-- You bid on it and someone has bid more: it's in your bids, not held by you.
+local function outbid(a)
+    if not (a.auctionID and a.bidder) or isMe(a.bidder) then return false end
+    for _, b in ipairs(ns.Post.MyBids() or {}) do
+        if b.auctionID == a.auctionID then return true end
+    end
+    return false
+end
+
+function Tooltip.AuctionLines(tip, a)
+    local Tips = DUI.Tips
+    if not (Tips and tip and type(a) == "table") then return end
+    Tips.Clear()
+    local owners = type(a.owners) == "table" and a.owners or (a.owner and { a.owner }) or {}
+    local names = {}
+    for i = 1, math.min(#owners, Tooltip.SHOWN_SELLERS) do
+        names[i] = owners[i] == "player" and L["You"] or tostring(owners[i])
+    end
+    local more = math.max(0, (tonumber(a.totalOwners) or #owners) - #names)
+    Tips.Gap()
+    if #names > 0 then
+        local list = table.concat(names, ", ")
+        if more > 0 then list = string.format(L["%s and %d more"], list, more) end
+        Tips.Line(#names + more > 1 and L["Sellers"] or L["Seller"], list)
+    end
+    local left = Tooltip.LEFT[a.timeLeft]
+    if left then Tips.Line(L["Time left"], left, a.timeLeft == 0 and Tips.WARN or nil) end
+    if a.bidder and isMe(a.bidder) then
+        Tips.Text(L["You're the highest bidder"], Tips.GOOD)
+    elseif outbid(a) then
+        Tips.Text(L["You've been outbid"], Tips.BAD)
+    end
+    Tips.Flush(tip)
 end

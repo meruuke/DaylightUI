@@ -191,11 +191,34 @@ function PR.LayoutNumbers(h, cfg, cut, H, showHealth)
         cfg.powerTextSize, Pixel.Px(s, 1))
 end
 
--- Whether your cast bar ("castbar") or swing bars ("swing") stand under the
--- display. The real bars move here, nothing is drawn twice.
+-- Whether your cast bar ("castbar") or swing bars ("swing") follow the display
+-- (see PR.Dock).
 function PR.Docks(kind)
     local cfg = db()
     return cfg ~= nil and cfg.enabled == true and cfg[kind] == true
+end
+
+-- Whether that bar stands on its own, the only place the display may carry it
+-- from. Hung under the player frame, above it or between the frames, a bar
+-- stays with the frame whatever the switch says.
+function PR.OnOwn(kind)
+    if kind == "castbar" then
+        local cb = ns.playerCastbar
+        return cb ~= nil and cb.enabled ~= false and cb.onOwn == true
+    end
+    local sw = ns.swing
+    if not (sw and sw.enabled) then return false end
+    if sw.together then return true end
+    for _, row in ipairs(sw.rows or {}) do
+        if row.alone then return true end
+    end
+    return false
+end
+
+-- Docked and on its own: the bar follows the display.
+function PR.Follows(kind)
+    if not kind then return PR.Follows("castbar") or PR.Follows("swing") end
+    return PR.Docks(kind) and PR.OnOwn(kind)
 end
 
 -- Puts the bars and numbers on h. The real display and the options page's
@@ -230,6 +253,8 @@ function PR.Create()
             PR.UpdatePower()
         elseif event == "UNIT_HEAL_PREDICTION" or event == "UNIT_ABSORB_AMOUNT_CHANGED" then
             ns.UF.UpdatePrediction(h.body)
+        elseif event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then
+            if h.body.healAbsorbsOn then ns.UF.UpdatePrediction(h.body) end
         else
             PR.UpdateShown()
         end
@@ -254,7 +279,26 @@ function PR.Create()
     PR.follow = follow
 
     local list = { h }
-    DUI.Movers.Register(h, PR.KEY, "Personal Display", { "TOP", nil, "CENTER", 0, -110 })
+    -- Switched off, it has no unlock handle either.
+    DUI.Movers.Register(h, PR.KEY, "Personal Display", { "TOP", nil, "CENTER", 0, -110 },
+        { active = function() local cfg = db(); return cfg ~= nil and cfg.enabled == true end })
+    -- Unlocking holds the display at the docked bars' resting spot; locking
+    -- lets it follow the camera again, the bars with it.
+    DUI.On("UnlockChanged", function()
+        if PR.Follows() then
+            PR.still = 0
+            PR.Wake()
+            PR.Dock()
+        end
+    end)
+    -- A docked bar dropped on its own mover: that spot is its new base.
+    DUI.On("MoverApplied", function(key)
+        local cb, sw = ns.playerCastbar, ns.swing
+        if (cb and key == cb.moverKey and PR.Docks("castbar"))
+            or (key and string.find(key, "^unitframes%.swing") and PR.Docks("swing")) then
+            PR.Dock()
+        end
+    end)
     -- The engine's own alpha, never read back from the frame. Fully faded, the
     -- power poll rests. Coming back, it starts again right away.
     DUI.Fade.Register{ key = PR.FADE, scope = "UnitFrames", path = "personal.fade",
@@ -272,7 +316,8 @@ end
 -- health ones only while it has a health bar.
 local EVENTS = { "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST", "PLAYER_TARGET_CHANGED" }
 local UNIT_EVENTS = { "UNIT_POWER_FREQUENT", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER" }
-local HEALTH_EVENTS = { "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_HEAL_PREDICTION", "UNIT_ABSORB_AMOUNT_CHANGED" }
+local HEALTH_EVENTS = { "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_HEAL_PREDICTION", "UNIT_ABSORB_AMOUNT_CHANGED",
+                        "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" }
 function PR.Listen(on, health)
     local h = PR.frame
     health = on and health
@@ -367,6 +412,12 @@ function PR.Step(dt)
         PR.still, PR.lastZoom = 0, zoom
     end
     local tx, ty = PR.Spot(zoom, cfg)
+    -- Unlocked with bars following it, it rests where they were placed, so
+    -- each shows on its own spot (PR.Dock).
+    local rx, ry = tonumber(cfg.followX), tonumber(cfg.followY)
+    if DUI.Movers.unlocked and rx and ry and PR.Follows() then
+        tx, ty = rx, ry
+    end
     if not PR.x or not Motion.On() then
         PR.x, PR.y = tx, ty
     else
@@ -379,6 +430,7 @@ function PR.Step(dt)
         PR.follow:Hide()
     end
     place(PR.x, PR.y)
+    if PR.Docks("castbar") or PR.Docks("swing") then PR.Dock() end
 end
 
 -- Something moved the camera or changed your size, so follow until it settles.
@@ -642,23 +694,103 @@ function PR.Layout(cfg)
     elseif h:IsShown() then PR.UpdateAll() end
 end
 
--- Stacks what's docked under the bars and the combo row, swing bars first so
--- they never move when a cast starts and stay readable at a glance. Their own
--- layouts size them first (Units.lua), and the swing bars ask again when their
--- number changes (ST.Place).
-function PR.Dock()
-    local h = PR.frame
-    if not h then return end
-    local y = h:GetHeight() + (h.comboReach or 0)
-    for _, piece in ipairs({ { "swing", ns.swing }, { "castbar", ns.playerCastbar } }) do
-        local kind, f = piece[1], piece[2]
-        if f and PR.Docks(kind) then
-            f:ClearAllPoints()
-            f:SetPoint("TOP", h, "TOP", 0, -(y + PR.DOCK_GAP))
-            y = y + PR.DOCK_GAP + f:GetHeight()
+-- Docked bars on their own follow the display. Each keeps its own look and the
+-- spot it was given on its own mover, and moves by however far the display has
+-- moved since then. personal.followX and followY hold where the display stood
+-- when that spot was given: in unlock mode the display holds still there, so
+-- every such bar shows and drags on its own spot, and once locked they ride
+-- along with the camera again.
+--
+-- A bar hung under the player frame, above it or between the frames belongs to
+-- the frame and never follows, whatever the switches say.
+
+-- How far the display has moved from its resting spot, in UIParent units.
+function PR.Delta()
+    local cfg = db()
+    if not (cfg and PR.following and PR.x and not DUI.Movers.unlocked) then return 0, 0 end
+    local rx, ry = tonumber(cfg.followX), tonumber(cfg.followY)
+    if not (rx and ry) then return 0, 0 end
+    return PR.x - rx, PR.y - ry
+end
+
+-- What a bar on its own is moved by: "cast" (the cast bar) or "swing" (the
+-- swing bars, as a group or one alone).
+function PR.ShiftOf(part)
+    local on
+    if part == "cast" then on = PR.Follows("castbar")
+    elseif part == "swing" then on = PR.Follows("swing") end
+    if not on then return 0, 0 end
+    return PR.Delta()
+end
+
+-- dx, dy (UIParent units) in f's own units, for its SetPoint offsets.
+function PR.ShiftFor(part, f)
+    local dx, dy = PR.ShiftOf(part)
+    if dx == 0 and dy == 0 then return 0, 0 end
+    local r = f:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    return dx / r, dy / r
+end
+
+-- Moves a frame placed by someone else (its mover, the layout) by part's
+-- shift. Its own points are read as the base whenever they're not the ones set
+-- here last, so a new layout or a drop on its mover becomes the new base.
+local function carry(f, part)
+    if not f then return end
+    local dx, dy = PR.ShiftFor(part, f)
+    local was = f.carried
+    local n = f:GetNumPoints()
+    local same = was ~= nil and #was == n
+    local now = {}
+    for i = 1, n do
+        local p, rel, rp, x, y = f:GetPoint(i)
+        if isSecret(x) or isSecret(y) then return end
+        now[i] = { p, rel, rp, x or 0, y or 0 }
+        local w = same and was[i]
+        if not (w and w[1] == p and w[2] == rel and w[3] == rp
+                and math.abs(w[4] - now[i][4]) < 0.01 and math.abs(w[5] - now[i][5]) < 0.01) then
+            same = false
         end
     end
-    if PR.auras then PR.auras.buffDrop = y - h:GetHeight() end
+    local base = same and f.carryBase or now
+    if n == 0 then return end
+    f.carryBase = base
+    if not same and dx == 0 and dy == 0 then
+        f.carried = now
+        return
+    end
+    f:ClearAllPoints()
+    local set = {}
+    for i, b in ipairs(base) do
+        set[i] = { b[1], b[2], b[3], b[4] + dx, b[5] + dy }
+        f:SetPoint(b[1], b[2], b[3], b[4] + dx, b[5] + dy)
+    end
+    f.carried = set
+end
+PR.Carry = carry
+
+-- Puts every docked bar where it belongs now. Runs after their layouts, on a
+-- drop, and on each frame the display follows the camera.
+function PR.Dock()
+    local h, cfg = PR.frame, db()
+    if not (h and cfg) then return end
+    -- The first bar to follow takes the display's spot now as its rest, so
+    -- nothing jumps when it's switched on.
+    if PR.Follows() and PR.following and PR.x and not DUI.Movers.unlocked
+        and not (tonumber(cfg.followX) and tonumber(cfg.followY)) then
+        cfg.followX, cfg.followY = PR.x, PR.y
+        DUI.DB.Keep()
+    end
+    -- Only bars on their own are carried. One that isn't (any more) was just
+    -- placed by its own layout, by the player frame.
+    local cb, sw = ns.playerCastbar, ns.swing
+    if cb and cb.onOwn then carry(cb, "cast") end
+    if sw then
+        if sw.together then carry(sw, "swing") end
+        for _, row in ipairs(sw.rows or {}) do
+            if row.alone and row.pod then carry(row.pod, "swing") end
+        end
+    end
+    if PR.auras then PR.auras.buffDrop = h.comboReach or 0 end
 end
 
 -- Your buffs and debuffs on the display. Their containers are created the
@@ -679,7 +811,7 @@ end
 
 -- Test mode and the options page: sample values on the live display
 
-PR.SAMPLE = { health = 72, healthValue = 3600, power = 58, powerValue = 1856, combo = 3, heals = 10, absorbs = 8 }
+PR.SAMPLE = { health = 72, healthValue = 3600, power = 58, powerValue = 1856, combo = 3, heals = 10, absorbs = 18, overshield = 26, healAbsorbs = 6 }
 
 function PR.ShowSample()
     local h, cfg = PR.frame, db()
@@ -699,8 +831,7 @@ function PR.FillSample(h, cfg)
     Style.SetBarValue(h.healthBar, s.health, true)
     local body = h.body
     if body.heals then
-        ns.UF.SetPrediction(body, 100, body.predictHeals and s.heals or 0, body.predictAbsorbs and s.absorbs or 0)
-        body.overshield:SetAlpha(0)
+        ns.UF.SamplePrediction(body, s)
     end
     local bar = h.powerBar
     local _, token = UnitPowerType("player")

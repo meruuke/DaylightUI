@@ -54,6 +54,8 @@ local function noBar(get) return get("databar.enabled") ~= true end
 
 -- The numbers' color, for the strip under the map and for the data bar.
 local NUMBER_COLORS = { accent = "Accent color", white = "White", class = "Class color", custom = "One color" }
+local ORB_COLORS = { bar = "Same as the experience bar", accent = "Accent color", daylight = "Daylight gradient",
+    gradient = "Class gradient", class = "Class color", custom = "One color" }
 local function numberColor(prefix, off, what)
     return { type = "dropdown", key = prefix .. "numberColor", label = what .. " color", since = "2.2",
              values = NUMBER_COLORS, order = { "accent", "white", "class", "custom" }, disabled = off,
@@ -98,6 +100,7 @@ local XP_MIN, XP_MAX = ns.Panel.XP_MIN, ns.Panel.XP_MAX
 local function shellGroup(id, label, gate, attached)
     local k = function(s) return id .. ".shell." .. s end
     local dis = function(get) return get(gate) ~= true or get(k("own")) ~= true end
+    local colors = { DaylightUI.Options.BorderColorRows(k(""), "bar", dis) }
     return { label = label,
         desc = attached and "Attached to the info panel, the bar follows the panel's border. Turn on its own look to give it a border, corners and shadow of its own."
             or "This bar's own outline, corners and shadow. When off, it follows General > Appearance.",
@@ -108,8 +111,13 @@ local function shellGroup(id, label, gate, attached)
               desc = "0 leaves just the bar, with no outline round it.", disabled = dis },
             { type = "slider", key = k("cornerPx"), label = "Corner rounding", min = 0, max = 24, step = 1, unit = "px",
               desc = "How round the bar's corners are. 0 keeps them sharp.", disabled = dis },
+            { type = "slider", key = k("borderAlpha"), label = "Border opacity", min = 0, max = 1, step = 0.05, unit = "%",
+              since = DaylightUI.Options.BORDER_COLORS_SINCE, disabled = dis,
+              desc = "How solid the bar's border is: at 0 it's fully see-through." },
+            colors[1], colors[2],
             { type = "slider", key = k("shadowPx"), label = "Shadow size", min = 0, max = 12, step = 1, unit = "px",
               desc = "How far the bar's shadow spreads. 0 leaves no shadow.", disabled = dis },
+            colors[3], colors[4],
         } }
 end
 
@@ -133,7 +141,7 @@ ns.OPTIONS = { pages = {
               hidden = function(get) return get("xp.enabled") == true end },
             { type = "toggle", key = "xpGain", label = "XP gain effects",
               disabled = function(get) return get("xp.enabled") ~= true or motionOff() end,
-              desc = "The piece of the bar you just earned flashes and \"+XP\" rises; a sweep on a level up. Needs Motion effects (General > Appearance)." },
+              desc = "When you gain XP, a ring of orbs bursts out and flies into the bar, filling it as they land. Then the new piece shines and \"+XP\" rises; a sweep on a level up. Needs Motion effects (General > Appearance)." },
             { type = "toggle", key = "xp.showText", label = "Show XP and rested XP as text",
               desc = "The numbers on the bar, e.g. 1,200 / 5,000 (+800), where +800 is your rested XP.",
               disabled = off("xp.enabled") },
@@ -163,6 +171,21 @@ ns.OPTIONS = { pages = {
               order = { "auto", "left", "right", "above", "below" },
               desc = "Where the numbers open when you hover the bar. Automatic opens them toward the middle of the screen.",
               disabled = off("xp.enabled") },
+        } },
+        { tab = "General", label = "XP orbs", desc = "When you gain XP, a ring of orbs bursts out and flies into the experience bar. They come with XP gain effects above.", items = {
+            { type = "slider", key = "orbs.size", label = "Orb size", min = 0.5, max = 2.5, step = 0.1, unit = "%",
+              desc = "How big the XP orbs are.",
+              disabled = function(get) return get("xpGain") ~= true or motionOff() end },
+            { type = "slider", key = "orbs.flight", label = "Orb flight time", min = 0.4, max = 1.6, step = 0.1, unit = "s",
+              desc = "How long each orb takes to fly into the bar. Longer flights also linger a little longer where they bloom.",
+              disabled = function(get) return get("xpGain") ~= true or motionOff() end },
+            { type = "dropdown", key = "orbs.color", label = "Orb color", values = ORB_COLORS,
+              order = { "bar", "accent", "daylight", "gradient", "class", "custom" },
+              desc = "Same as the experience bar takes its colors, whatever you picked for it. Rested orbs keep the Rested XP color.",
+              disabled = function(get) return get("xpGain") ~= true or motionOff() end },
+            { type = "color", key = "orbs.custom", label = "Custom orb color",
+              desc = "The XP orbs' color while Orb color is set to One color.",
+              hidden = function(get) return get("orbs.color") ~= "custom" end },
         } },
         { tab = "Look", label = "Experience bar look", items = DaylightUI.Options.Join({
             { type = "toggle", key = "xp.gradient", label = "Experience bar gradient",
@@ -287,6 +310,12 @@ ns.OPTIONS = { pages = {
             { type = "toggle", key = "map.buttons", label = "Calendar and tracking buttons",
               desc = "Shows the calendar and tracking buttons on the map's right edge while the mouse is over the map.",
               disabled = off("map.enabled") },
+            { type = "toggle", key = "map.target", label = "Show your target on the map", since = "2.5",
+              desc = "Marks whoever you have targeted on the minimap, so you can find them when they're out of sight.",
+              disabled = off("map.enabled") },
+            { type = "toggle", key = "map.focus", label = "Show your focus on the map", since = "2.5",
+              desc = "Marks your focus target on the minimap, so you can find them when they're out of sight.",
+              disabled = off("map.enabled") },
             { type = "toggle", key = "map.drawer", label = "Addon button drawer",
               desc = "Addons' minimap buttons and the game's addon menu are gathered into one drawer. The button in the map's bottom-right corner opens it.",
               reload = true, disabled = off("map.enabled") },
@@ -410,6 +439,8 @@ ns.OPTIONS = { pages = {
                 left = { on = "databar.angled", flip = "databar.flipLeft" }, right = { on = "databar.angledRight", flip = "databar.flipRight" } })[1],
             DaylightUI.Options.EndRows({ name = "Data bar", disabled = noBar, note = "The tab in the middle leans the same way.",
                 left = { on = "databar.angled", flip = "databar.flipLeft" }, right = { on = "databar.angledRight", flip = "databar.flipRight" } })[2],
+            { type = "slider", key = "databar.cut", label = "Data bar slant angle", min = 2, max = 40, step = 1, unit = "px", disabled = noBar,
+              desc = "How far the bar's angled ends and its middle tab reach in. Never more than the bar is tall (45 degrees). 12 is the usual look." },
         } },
         { label = "Borders and background", desc = "The data bar has no border on the global style: on a strip this thin the accent line is enough.", items = barLook },
         DaylightUI.Fade.Card("databar.fade.", nil, noBar, "Data bar"),

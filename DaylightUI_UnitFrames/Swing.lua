@@ -35,6 +35,10 @@ ST.GRACE = 0.1
 -- Ranged: Auto Shot winds up before the next shot is reported, so the bar
 -- waits longer before it goes.
 ST.RANGED_GRACE = 0.8
+-- Auto Attack, and the auto-repeat shots (Auto Shot, a wand's Shoot), asked
+-- after a reload, when the start events have already gone by.
+ST.AUTO_ATTACK = 6603
+ST.AUTO_REPEAT = { 75, 5019 }
 ST.TEXT_SHARE = 0.9          -- text height as a share of the bar inside the border
 ST.SLIDE = 0.2               -- seconds to slide out from under the player frame, or back
 ST.RISE = 6                  -- a bar on its own: px it rises into place as it fades in
@@ -310,12 +314,30 @@ local function cueOn(row)
 end
 
 local function idle(row)
-    row.start, row.dur, row.graceUntil, row.held, row.block = nil, nil, nil, nil, nil
+    row.start, row.dur, row.graceUntil, row.held, row.block, row.waiting = nil, nil, nil, nil, nil, nil
     row:SetScript("OnUpdate", nil)
     row.bar:SetValue(0)
     row.time:SetText("")
     -- The wind-up line stays. The next shot moves it, so it never blinks.
     setStopWarn(row, false)
+end
+
+-- Whether this hand's attack is still on: Auto Attack for the melee hands,
+-- Auto Shot or Shoot for the ranged one.
+local function attackOn(row)
+    local h = row.holder
+    if row.def.melee then return h.attacking == true end
+    return h.shooting == true
+end
+
+-- The swing is due but hasn't come (the target is out of reach, you face
+-- away, a slow made it longer than the bar thought): while the attack is on,
+-- the bar waits full instead of leaving, and the next swing or the attack's
+-- end moves it on. Nothing runs while it waits.
+local function wait(row)
+    idle(row)
+    row.waiting = true
+    row.bar:SetValue(1)
 end
 
 local onUpdate
@@ -334,6 +356,7 @@ local function onUpdate_(row, dt)
     -- Landed: empty, and hidden once the grace period ends with no new swing.
     if row.graceUntil then
         if now < row.graceUntil then return end
+        if attackOn(row) then return wait(row) end
         idle(row)
         if h.cfg and h.cfg.visibility == "swinging" then ST.Restack(h) else ST.UpdateShown(h) end
         return
@@ -345,6 +368,10 @@ local function onUpdate_(row, dt)
         row.held = true
         row.bar:SetValue(1)
         row.time:SetText("")
+        return
+    end
+    if left <= 0 and attackOn(row) then
+        wait(row)
         return
     end
     if left <= 0 then
@@ -365,7 +392,7 @@ onUpdate = onUpdate_
 
 local function start(row, dur)
     if type(dur) ~= "number" or dur <= 0 or dur ~= dur then return end
-    row.start, row.dur, row.tick, row.graceUntil, row.held = GetTime(), dur, 0, nil, nil
+    row.start, row.dur, row.tick, row.graceUntil, row.held, row.waiting = GetTime(), dur, 0, nil, nil, nil
     row.bar:SetValue(0)
     row.time:SetFormattedText("%.1f", dur)
     if cueOn(row) then
@@ -469,7 +496,7 @@ local function rowCfg(h, row)
     return type(bars) == "table" and type(bars[row.def.key]) == "table" and bars[row.def.key] or h.cfg
 end
 
-local function live(row) return row.start ~= nil or row.graceUntil ~= nil end
+local function live(row) return row.start ~= nil or row.graceUntil ~= nil or row.waiting == true end
 
 -- While swinging (the default), a bar only shows while its swing runs and the
 -- stack closes up between swings. keep: the bars are sliding back under the
@@ -686,12 +713,37 @@ local function readMoving()
     return type(sp) == "number" and sp > 0
 end
 
+local function readAttack(h)
+    local is = C_Spell and C_Spell.IsCurrentSpell
+    h.attacking = type(is) == "function" and plain(is(ST.AUTO_ATTACK)) == true
+    local rep_ = C_Spell and C_Spell.IsAutoRepeatSpell
+    h.shooting = false
+    if type(rep_) == "function" then
+        for _, id in ipairs(ST.AUTO_REPEAT) do
+            if plain(rep_(id)) == true then h.shooting = true end
+        end
+    end
+end
+
+-- The attack stopped: a bar waiting on a late swing goes the usual way, after
+-- its grace (a swing reported in that moment still lands on it).
+local function attackStopped(h, melee)
+    local now = GetTime()
+    for _, row in ipairs(h.rows) do
+        if row.waiting and (row.def.melee == true) == melee then
+            row.waiting = nil
+            row.graceUntil = now + (melee and ST.GRACE or ST.RANGED_GRACE)
+            row:SetScript("OnUpdate", onUpdate)
+        end
+    end
+end
+
 local function onEvent(h, event, ...)
     if event == "PLAYER_SWING" then
         local dur, swingType = ...
         local row = h.byType[swingType]
         if row and h.enabled and not h.test and usable(h, row) then
-            local was = row.start or row.graceUntil
+            local was = row.start or row.graceUntil or row.waiting
             -- In combat the length can be secret, so use the hand's speed, else
             -- the last one seen, to keep the bar going.
             local d = plain(dur)
@@ -712,6 +764,16 @@ local function onEvent(h, event, ...)
         checkRange(h)
     elseif event == "ACTIONBAR_UPDATE_STATE" then
         ST.UpdateQueue(h)
+    elseif event == "PLAYER_ENTER_COMBAT" then
+        h.attacking = true
+    elseif event == "PLAYER_LEAVE_COMBAT" then
+        h.attacking = false
+        attackStopped(h, true)
+    elseif event == "START_AUTOREPEAT_SPELL" then
+        h.shooting = true
+    elseif event == "STOP_AUTOREPEAT_SPELL" then
+        h.shooting = false
+        attackStopped(h, false)
     elseif event == "PLAYER_STARTED_MOVING" then
         h.moving = true
     elseif event == "PLAYER_STOPPED_MOVING" then
@@ -719,7 +781,10 @@ local function onEvent(h, event, ...)
     elseif event == "WEAPON_SLOT_CHANGED" or event == "UNIT_ATTACK_SPEED" or event == "PLAYER_ENTERING_WORLD" then
         -- A weapon changed, so its row may appear or disappear.
         for _, row in ipairs(h.rows) do setIcon(row) end
-        if event == "PLAYER_ENTERING_WORLD" then h.moving = readMoving() end
+        if event == "PLAYER_ENTERING_WORLD" then
+            h.moving = readMoving()
+            readAttack(h)
+        end
         ST.Restack(h)
     else
         ST.UpdateShown(h)
@@ -728,7 +793,8 @@ end
 
 local EVENTS = { "PLAYER_SWING", "PLAYER_SWING_RANGE_UPDATE", "PLAYER_TARGET_CHANGED", "WEAPON_SLOT_CHANGED",
                  "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_IN_COMBAT_CHANGED",
-                 "PLAYER_STARTED_MOVING", "PLAYER_STOPPED_MOVING" }
+                 "PLAYER_STARTED_MOVING", "PLAYER_STOPPED_MOVING", "PLAYER_ENTER_COMBAT", "PLAYER_LEAVE_COMBAT",
+                 "START_AUTOREPEAT_SPELL", "STOP_AUTOREPEAT_SPELL" }
 
 function ST.Create()
     if not ST.Supported() then return nil end
@@ -736,6 +802,7 @@ function ST.Create()
     h:SetSize(1, 1)
     h.rows, h.byType, h.pods = {}, {}, {}
     h.moving = readMoving()
+    readAttack(h)
     -- The rows stand on this. It moves while the bars slide out of their own
     -- box (detached together), otherwise it's the holder's own box.
     h.inner = CreateFrame("Frame", nil, h)
@@ -846,7 +913,7 @@ function ST.Restack(h)
             row:SetHeight(row.rowHeight or height)
             Style.Seams(row, false, false)
             placeAlone(row)
-            if not on and row.start then idle(row) end
+            if not on and (row.start or row.waiting) then idle(row) end
         else
             local show = wanted(h, row, keep)
             row:SetShown(show)
@@ -867,7 +934,7 @@ function ST.Restack(h)
                 row:SetHeight(height)
                 n = n + 1
                 shown[#shown + 1] = row
-            elseif row.start then
+            elseif row.start or row.waiting then
                 idle(row)
             end
         end
@@ -888,18 +955,12 @@ function ST.Restack(h)
     ST.UpdateShown(h)
 end
 
--- A detached bar's angled ends and fill (its own height and settings). Under
--- the personal display the bars are cut like the display.
+-- A detached bar's angled ends and fill (its own height and settings).
 local function shapeRow(h, row, rc, height, T, angle)
     local right, left = rc.slant == true, rc.slantLeft == true
     -- A flipped end leans under: its bottom corner sticks out. Each end flips on its own.
     local flipRight, flipLeft = rc.slantUnder, rc.slantUnderLeft
-    if h.docked and not row.alone then
-        right, left = ns.Personal.Ends()
-        flipRight, flipLeft = false, false
-    else
-        angle = ns.UF.AngleOf(rc.ownAngle, rc.lean)
-    end
+    angle = ns.UF.AngleOf(rc.ownAngle, rc.lean)
     local cut = (right or left) and Pixel.Snap(row, height * angle) or 0
     if cut <= 0 then right, left = false, false end
     local side = right and left and "both" or right and "right" or left and "left" or nil
@@ -965,7 +1026,8 @@ function ST.Place(h)
     local cb = h.castbar
     local f = h.attached and cb and cb.under or nil
     local height = h.rowHeight or 12
-    local angle = h.docked and ns.Personal.Angle() or ns.UF.SLANT
+    -- Hung under a frame, they lean at that frame's angle.
+    local angle = (type(f) == "table" and f.slope) or ns.UF.SLANT
     for _, row in ipairs(h.rows) do
         if not row.alone then row.leftCut = nil end
         if row.alone then
@@ -993,9 +1055,11 @@ function ST.Place(h)
         -- deep as the cast bar's top would hang from it).
         -- tuck: how far it overlaps the bottom of what it hangs from.
         local fH, onLine = f:GetHeight(), (f.foot or 0) > 0 and f.line ~= nil
-        local base = fH - ns.CastBar.Lift(f, T) + T
+        -- Past what sits under the frame too (a druid's form bars, CastBar.Room).
+        local room = ns.CastBar.Room(cb)
+        local base = fH - ns.CastBar.Lift(f, T) + T + room
         h.column = { f = f, fH = fH, T = T, height = height, base = base,
-                     under = onLine and f.line or f, tuck = onLine and (T - base + fH + f.foot) or T }
+                     under = onLine and f.line or f, tuck = onLine and (T - base + fH + f.foot) or (T - room) }
         h:SetWidth(f:GetWidth())
         ST.Hang(h)
     else
@@ -1006,8 +1070,9 @@ function ST.Place(h)
             if not row.alone then shapeRow(h, row, h.cfg, height, T, angle) end
         end
         ST.PlaceTimes(h)
-        if h.docked then ns.Personal.Dock() end
     end
+    -- Docked to the personal display, bars on their own move with it (Personal.Dock).
+    if ns.Personal.Docks("swing") or ns.Personal.Docks("castbar") then ns.Personal.Dock() end
     for _, row in ipairs(h.rows) do
         row.label:ClearAllPoints()
         row.label:SetPoint("LEFT", row.bar, "LEFT", ns.CastBar.PAD + (row.iconLead or 0) + (row.leftCut or 0) + (h.fan and row.endCut or 0), 0)
@@ -1133,11 +1198,23 @@ local function clipUnder(h, cb, under, tuck)
     end
 end
 
--- Each bar's time, clear of its angled end.
+-- A bar's fill inside its border, short of a hung bar's angled ends (row.trim,
+-- from ST.Hang).
+local function placeRowFill(row)
+    local T = row.fillT
+    if not T then return end
+    local trim = row.trim
+    row.bar:ClearAllPoints()
+    row.bar:SetPoint("TOPLEFT", row, "TOPLEFT", T + (trim and trim.left or 0), -T)
+    row.bar:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -T - (trim and trim.right or 0), T)
+end
+
+-- Each bar's time, clear of its angled end (the fill already stops short of
+-- part of it).
 function ST.PlaceTimes(h)
     for _, row in ipairs(h.rows) do
         row.time:ClearAllPoints()
-        row.time:SetPoint("RIGHT", row.bar, "RIGHT", -(ns.CastBar.PAD + (row.endCut or 0)), 0)
+        row.time:SetPoint("RIGHT", row.bar, "RIGHT", -(ns.CastBar.PAD + math.max(0, (row.endCut or 0) - (row.timeTrim or 0))), 0)
         if row.lineShare then placeLine(row, row.lineShare) end
     end
 end
@@ -1158,11 +1235,18 @@ function ST.Hang(h)
     -- From the frame's top down to where this top border's outer edge meets the
     -- piece above (measured like the cast bar's bottom).
     local depth = base - h:GetHeight() * (1 - p)
+    -- Under a cast bar of its own shape the bars take its box, which starts
+    -- under the frame's angled edge.
+    local hung = cb and cb.column
+    local ownBox = hung and hung.f == f and hung.own and hung.inL ~= nil
+    local inL = ownBox and hung.inL or 0
+    h:SetWidth(ownBox and cb:GetWidth() or f:GetWidth())
     h:ClearAllPoints()
     if p == 1 and not (cbOn and cb.slide.p ~= 1) then
-        h:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, tuck)
+        if above == cb then inL = 0 end
+        h:SetPoint("TOPLEFT", above, "BOTTOMLEFT", inL, tuck)
     else
-        h:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -(depth - T))
+        h:SetPoint("TOPLEFT", f, "TOPLEFT", inL, -(depth - T))
     end
     -- Above what it hangs from, so its straight top border covers the rounded
     -- tip of the angle above (and below the portrait). While it slides out from
@@ -1182,17 +1266,41 @@ function ST.Hang(h)
             -- One reused shape table per bar, since this runs every frame of a slide.
             local ref = row.slantRef or {}
             row.slantRef = ref
-            -- It continues each of the frame's angled ends (a flipped one as a chevron).
-            local ends, cut = ns.UF.HangEnds(f, total, ref, c.fH)
-            Style.Slant(row, ends, cut, ref)
-            -- How far in each end is at this bar's bottom: a chevron end's line
-            -- starts lower, so it's in by less.
-            row.leftCut = ns.UF.HasEnd(ends, "left") and cut * (total - (ref.drop.left or 0)) / total or nil
-            local side = ns.UF.HasEnd(ends, "right") and "right" or nil
-            Style.AngleFill(row.bar, side, cut * (height - 2 * T) / total)
-            -- Each bar further down cuts further in, so its time stays clear of
-            -- its own angled end, like the cast bar's.
-            row.endCut = side and cut * (total - (ref.drop.right or 0)) / total or 0
+            -- Under a cast bar of its own shape hung from the same frame, each
+            -- bar takes that shape as a box of its own.
+            local hung = cb and cb.column
+            local own = hung and hung.f == f and hung.own or nil
+            if own then
+                local cut = own.ends and Pixel.Snap(row, height * own.k) or 0
+                Style.Slant(row, own.ends, cut, nil, own.under)
+                row.leftCut = ns.UF.HasEnd(own.ends, "left") and cut or nil
+                local side = ns.UF.HasEnd(own.ends, "right") and "right" or nil
+                Style.AngleFill(row.bar, side, cut * (height - 2 * T) / height, ns.UF.EdgeUnder(own.under, side))
+                row.endCut = side and cut or 0
+            else
+                -- It continues each of the frame's angled ends (a flipped one as a chevron).
+                local ends, cut = ns.UF.HangEnds(f, total, ref, c.fH)
+                Style.Slant(row, ends, cut, ref)
+                -- How far in each end is at this bar's bottom: a chevron end's line
+                -- starts lower, so it's in by less.
+                row.leftCut = ns.UF.HasEnd(ends, "left") and cut * (total - (ref.drop.left or 0)) / total or nil
+                local side = ns.UF.HasEnd(ends, "right") and "right" or nil
+                Style.AngleFill(row.bar, side, cut * (height - 2 * T) / total)
+                -- Each bar further down cuts further in, so its time stays clear of
+                -- its own angled end, like the cast bar's.
+                row.endCut = side and cut * (total - (ref.drop.right or 0)) / total or 0
+                -- This far down the edge is well inside the bar, so the fill stops
+                -- there (a full bar is a swing landing); its time keeps to where
+                -- the bar settles.
+                local top, lag = total - height + T, h:GetHeight() * (1 - p)
+                local trim = row.trim or {}
+                row.trim = trim
+                trim.left = math.max(0, ns.UF.HangFillInset(ref, ends, cut, "left", top, T))
+                trim.right = math.max(0, ns.UF.HangFillInset(ref, ends, cut, "right", top, T))
+                row.timeTrim = math.max(0, ns.UF.HangFillInset(ref, ends, cut, "right", top + lag, T))
+            end
+            if own then row.trim, row.timeTrim = nil, nil end
+            placeRowFill(row)
         end
     end
     ST.PlaceTimes(h)
@@ -1221,14 +1329,13 @@ function ST.Layout(h, cfg, castbar)
     end
     -- Hung under the player frame (under the cast bar while it hangs there) it
     -- takes the frame's size, otherwise its own. Detaching the cast bar leaves
-    -- the swing bars hung. It can also go under the personal display (its
-    -- page's switch, placed by Personal.Dock).
-    h.docked = ns.Personal.Docks("swing")
+    -- the swing bars hung. Only bars on their own follow the personal display
+    -- when docked, keeping all of this (Personal.Dock).
     -- With the cast bar between the frames (and shown), they fan out under it.
-    local fan = not h.docked and cfg.attach and castbar ~= nil and castbar.middle == true and castbar.enabled == true
-    local hung = not h.docked and not fan and cfg.attach and castbar ~= nil and castbar.under ~= nil
+    local fan = cfg.attach and castbar ~= nil and castbar.middle == true and castbar.enabled == true
+    local hung = not fan and cfg.attach and castbar ~= nil and castbar.under ~= nil
     local fanKey = fan and ns.frames and ns.frames.player and ns.frames.player.moverKey
-    h:SetScale(DUI.Movers.Scale((h.docked and ns.Personal.KEY) or (hung and castbar.under.moverKey) or fanKey or "unitframes.swing"))
+    h:SetScale(DUI.Movers.Scale((hung and castbar.under.moverKey) or fanKey or "unitframes.swing"))
     -- Its own border, corners and shadow on every bar (swing.shell), else General's.
     local own = ns.UF.OwnShell(cfg)
     for _, row in ipairs(h.rows) do ns.UF.WriteShell(Style.GetShell(row), own) end
@@ -1241,12 +1348,11 @@ function ST.Layout(h, cfg, castbar)
     h.attached = hung
     h.fan = fan or nil
     -- Detached as a group, the bars slide out of their own box.
-    h.together = not hung and not h.docked and not fan
-    -- Hung under a frame, fanned under the cast bar or docked, the bars draw
-    -- with what they hang from. Detached they take their own strata.
+    h.together = not hung and not fan
+    -- Hung under a frame or fanned under the cast bar, the bars draw with what
+    -- they hang from. Detached they take their own strata.
     local strata = ns.StrataOf(cfg)
-    if h.docked and ns.Personal.frame then strata = ns.Personal.frame:GetFrameStrata()
-    elseif fan then strata = castbar:GetFrameStrata()
+    if fan then strata = castbar:GetFrameStrata()
     elseif hung then strata = castbar.under:GetFrameStrata() end
     h:SetFrameStrata(strata)
     if h.boxClip then h.boxClip:SetFrameStrata(strata) end
@@ -1255,7 +1361,7 @@ function ST.Layout(h, cfg, castbar)
         h.inner:SetAllPoints(h)
         if h.boxClip then h.boxClip.cut = false; h.boxClip:SetClipsChildren(false) end
     end
-    if not h.attached and not h.fan then h:SetWidth(2 * Pixel.Snap(h, (h.docked and ns.Personal.frame:GetWidth() or cfg.width) / 2)) end
+    if not h.attached and not h.fan then h:SetWidth(2 * Pixel.Snap(h, cfg.width / 2)) end
     -- The column changes when a cast starts or ends, so re-hang then.
     if castbar and not h.hooked then
         h.hooked = true
@@ -1267,14 +1373,14 @@ function ST.Layout(h, cfg, castbar)
     end
     -- Laid out with no slide under way: straight to where a cast up or none puts them.
     if not h.room:Moving() then h.room:Jump(castbar and castbar.up and 1 or 0) end
-    -- Each bar detached on its own (not while docked) gets its own piece, mover
+    -- Each bar detached on its own gets its own piece, mover
     -- and settings (swing.bars.<hand>).
     local bars = type(cfg.bars) == "table" and cfg.bars or {}
     local grouped = false
     for _, row in ipairs(h.rows) do
         local key = row.def.key
         local own = type(bars[key]) == "table" and bars[key] or nil
-        local alone = own ~= nil and own.detach == true and not h.docked
+        local alone = own ~= nil and own.detach == true
         if row.alone and not alone then
             -- Back in the group: its piece goes away and the row returns.
             row.pop:Jump(0)
@@ -1298,7 +1404,7 @@ function ST.Layout(h, cfg, castbar)
         end
         DUI.Movers.Suspend(mover, not (alone and on))
     end
-    DUI.Movers.Suspend("unitframes.swing", h.attached or h.docked or h.fan or not grouped)
+    DUI.Movers.Suspend("unitframes.swing", h.attached or h.fan or not grouped)
     for _, row in ipairs(h.rows) do
         local rc = row.cfg or cfg
         local rT = row.alone and Pixel.Px(row.pod, borderOf(h)) or T
@@ -1319,9 +1425,9 @@ function ST.Layout(h, cfg, castbar)
         else
             row.icon:Hide()
         end
-        row.bar:ClearAllPoints()
-        row.bar:SetPoint("TOPLEFT", row, "TOPLEFT", rT, -rT)
-        row.bar:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -rT, rT)
+        row.fillT = rT
+        if not hungRow then row.trim, row.timeTrim = nil, nil end
+        placeRowFill(row)
         Style.SetTextSize(row.label, size)
         Style.SetTextSize(row.time, size)
         -- Each bar's own name and time switches apply when attached too, but
@@ -1358,7 +1464,7 @@ function ST.ShowSample(h)
     for _, row in ipairs(h.rows) do
         local s = ST.SAMPLE[row.def.key]
         row:SetScript("OnUpdate", nil)
-        row.start, row.held, row.block = nil, nil, nil
+        row.start, row.held, row.block, row.waiting = nil, nil, nil, nil
         setStopWarn(row, false)
         row.bar:SetValue(s[1])
         row.time:SetText(s[2])

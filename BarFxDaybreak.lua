@@ -55,12 +55,8 @@ local function show(s, p, on)
     if on then
         -- Coming on, or the client stopped it (hidden, a loading screen): start
         -- over with nothing left of a reaction. A repaint keeps both going.
-        if not was or not p.anim:IsPlaying() then
-            clearReaction(s, p)
-            p.anim:Stop()
-            p.anim:Play()
-        end
-        p.anim:SetAnimationSpeedMultiplier(math.max(0.05, s.speed or 1))
+        if not was or not p.anim:IsPlaying() then clearReaction(s, p) end
+        BarFx.PlayLoop(s, p.anim, not was)
     else
         p.anim:Stop()
         clearReaction(s, p)
@@ -106,7 +102,7 @@ end
 local function layout(s, p, w, h)
     local bar = s.bar
     local fill = bar:GetStatusBarTexture()
-    local left = bar.GetReverseFill ~= nil and bar:GetReverseFill() == true
+    local left = BarFx.Leftward(s)
     local side = left and "LEFT" or "RIGHT"
     local _, cut, under = Style.GetFillAngle(bar)
     local thin = h <= BarFx.DAYBREAK_THIN
@@ -132,8 +128,9 @@ end
 BarFx.DaybreakLight = lightOf
 
 local function paint(s, p, lo, hi, alpha)
-    -- The bar's own colors unknown (secret): the plain bar shows until they are.
-    if not hi then return false end
+    -- The bar's own colors unknown (secret, as on a health bar colored by its
+    -- health): the accent's light, like Comet, so the bar still moves.
+    hi = BarFx.LightOf(hi)
     local fill = s.bar:GetStatusBarTexture()
     for _, t in ipairs(p.layers) do Style.SameMasks(t, fill, true) end
     local r, g, b = lightOf(hi)

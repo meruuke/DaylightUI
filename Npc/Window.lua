@@ -112,6 +112,20 @@ local function firstPress()
     return true
 end
 
+-- Where the reward page's Complete button is, in UIParent units, while it
+-- shows: the XP orbs of a turn-in bloom where the player clicked.
+function ns.XPSpot()
+    if S.mode ~= "reward" then return nil end
+    local f = cur()
+    local page = f and f.pages and f.pages.talk
+    local b = page and page.foot and page.foot.buttons and page.foot.buttons[1]
+    if not (b and b:IsVisible()) then return nil end
+    local x, y = b:GetCenter()
+    if type(x) ~= "number" or type(y) ~= "number" then return nil end
+    local k = (b:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
+    return x * k, y * k
+end
+
 function Npc.Goodbye()
     if S.sample then return Npc.Close() end
     if S.mode == "merchant" then
@@ -250,6 +264,8 @@ function Npc.Complete()
     if S.sample then return Npc.Close() end
     if not firstPress() then return end
     local only = choiceCount() == 1 and (d.choices and d.choices[1] and d.choices[1].index or 1)
+    -- The XP orbs note where Complete is now: the window closes before the XP comes.
+    DUI.Fire("QuestTurnIn")
     GetQuestReward(S.choice or only or 0)
 end
 
@@ -682,8 +698,12 @@ function Npc.Close()
     if not f then return end
     -- The game's quest window plays its auto-accept sound as an auto quest closes.
     local auto = S.mode == "detail" and S.data and S.data.auto and not S.sample
+    local autoID = auto and S.data.questID or nil
     S.mode, S.data = nil, nil
     if auto and type(PlayAutoAcceptQuestSound) == "function" then DUI.SafeCall(PlayAutoAcceptQuestSound) end
+    -- So does its tracker pop-up go (QuestFrame_OnHide), which the parked game window
+    -- never does behind this one.
+    if type(autoID) == "number" and type(RemoveAutoQuestPopUp) == "function" then DUI.SafeCall(RemoveAutoQuestPopUp, autoID) end
     -- Its PvP question goes with it (QuestFrame_OnHide hides QuestFrame.dialog).
     local W = DUI.Widgets
     local asking = W.Asking and W.Asking()
@@ -840,23 +860,27 @@ end
 -- A reward whose item isn't cached has no name yet, and QUEST_ITEM_UPDATE doesn't
 -- always follow. Ask the game to load each one, as its own quest window does, and
 -- refill when it arrives. Each item is asked for once per page.
+-- A reward page with none of the choices the quest log has names no items at all,
+-- so the log's choice items are asked for instead: the page can be waiting on them.
 function Npc.LoadItems(d)
     if S.sample or not d or not (Item and Item.CreateFromItemID) then return end
     local waits = S.itemWaits
     if not waits then return end
-    for _, list in ipairs({ d.choices or {}, d.rewards or {}, d.required or {} }) do
-        for _, it in ipairs(list) do
-            local id = it.loading and it.itemID
-            if type(id) == "number" and not waits[id] then
-                waits[id] = true
-                local ok, item = pcall(Item.CreateFromItemID, Item, id)
-                if ok and type(item) == "table" then
-                    item:ContinueOnItemLoad(function()
-                        if S.itemWaits == waits then Npc.RefillSoon() end
-                    end)
-                end
-            end
+    local function ask(id)
+        if type(id) ~= "number" or waits[id] then return end
+        waits[id] = true
+        local ok, item = pcall(Item.CreateFromItemID, Item, id)
+        if ok and type(item) == "table" then
+            item:ContinueOnItemLoad(function()
+                if S.itemWaits == waits then Npc.RefillSoon() end
+            end)
         end
+    end
+    for _, list in ipairs({ d.choices or {}, d.rewards or {}, d.required or {} }) do
+        for _, it in ipairs(list) do ask(it.loading and it.itemID) end
+    end
+    if S.mode == "reward" and #(d.choices or {}) == 0 then
+        for _, id in ipairs(ns.Data.LogChoiceItems(d.questID)) do ask(id) end
     end
 end
 

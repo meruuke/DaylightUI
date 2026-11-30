@@ -58,7 +58,9 @@ local OWN_EVENTS = { CraftShown = true, CraftHidden = true, CraftProfessionChang
     -- The tooltips' look switched (1.12): "rich" or "simple".
     TooltipStyleChanged = true,
     -- Proc Alerts' (1.16): key, stacks (ProcHidden: key).
-    ProcShown = true, ProcRenewed = true, ProcHidden = true }
+    ProcShown = true, ProcRenewed = true, ProcHidden = true,
+    -- The XP orbs' (1.17): amount, kind, x, y, known (XPOrbsLanded: amount).
+    XPGained = true, XPOrbsLanded = true }
 
 local lists = {} -- event -> array of listeners { fn, owner, event, dead }
 local counts = {} -- event -> listeners still alive
@@ -169,7 +171,7 @@ end
 -- Notifies everyone listening to event: the listeners present when it began
 -- (one added now waits for the next fire, though FrameMade's replay hands it
 -- the frame in progress at once), skipping any removed since.
-local function fire(event, a, b, c, d)
+local function fire(event, a, b, c, d, f)
     local list = lists[event]
     if not list then return end
     local n = #list
@@ -177,7 +179,7 @@ local function fire(event, a, b, c, d)
     firing[event] = (firing[event] or 0) + 1
     for i = 1, n do
         local e = list[i]
-        if not e.dead then DUI.SafeCallAs(e.owner or L["an addon"], e.fn, a, b, c, d) end
+        if not e.dead then DUI.SafeCallAs(e.owner or L["an addon"], e.fn, a, b, c, d, f) end
     end
     local depth = firing[event] - 1
     firing[event] = depth
@@ -276,8 +278,8 @@ function Report.Styled(kind, frame, isPreview)
 end
 
 -- A window's event (OWN_EVENTS only; just a table read when nobody listens).
-function Report.Event(event, a, b, c, d)
-    if OWN_EVENTS[event] and (counts[event] or 0) > 0 then fire(event, a, b, c, d) end
+function Report.Event(event, a, b, c, d, f)
+    if OWN_EVENTS[event] and (counts[event] or 0) > 0 then fire(event, a, b, c, d, f) end
 end
 
 -- Rows of a list refilled repeatedly from a pool (shop tiles, profession list
@@ -700,6 +702,13 @@ local function panelNs()
     return mod and mod.enabled and mod.ns or nil
 end
 
+-- The XP orbs (1.17): the player's orb settings { on, size, flight, color },
+-- nil while the info panel is off.
+function API.XPOrbs()
+    local ns = panelNs()
+    return ns and ns.XPOrbs and ns.XPOrbs.Settings() or nil
+end
+
 function API.MeterWindows()
     local ns = panelNs()
     local out = {}
@@ -869,6 +878,8 @@ local NAMED = {
     rolls = "DaylightUIRollStack",
     -- 1.16: the area round the character the proc flares hang in.
     procs = "DaylightUIProcs",
+    -- 1.17: the missing-buffs row.
+    reminders = "DaylightUIBuffRemindersHolder",
 }
 API.FRAME_NAMES = {}
 for k in pairs(NAMED) do API.FRAME_NAMES[#API.FRAME_NAMES + 1] = k end
@@ -1441,6 +1452,52 @@ function View.AddBuffCategory(v, key, spec)
     entry.label, entry.spells, entry.color = spec.label, spells, color
     DUI.Fire("BuffCategoriesChanged")
     return true
+end
+
+-- Missing buffs of a plugin's own (1.17): me.AddBuffReminder(key, { label,
+-- spells = { ids }, icon?, when? }) puts an icon in the missing-buffs row
+-- while none of those spells is on the player (and when(), if given, says
+-- true), under the row's own rules (a group, not resting, never in a fight).
+-- A click casts the highest one the player knows. Its key in the row is
+-- "<plugin>:<key>". Called again, it replaces the spec.
+local buffReminders = {}
+function Report.BuffReminders() return buffReminders end
+function View.AddBuffReminder(v, key, spec)
+    if not str(key) or type(spec) ~= "table" or not str(spec.label) or type(spec.spells) ~= "table"
+            or (spec.when ~= nil and type(spec.when) ~= "function") then
+        chat(L["%s: a missing buff needs a key, a label and a list of spell ids."], v.name)
+        return false
+    end
+    local spells = {}
+    for _, sid in ipairs(spec.spells) do if type(sid) == "number" then spells[#spells + 1] = sid end end
+    if #spells == 0 then
+        chat(L["%s: a missing buff needs a key, a label and a list of spell ids."], v.name)
+        return false
+    end
+    local full = v.name .. ":" .. key
+    local entry
+    for _, x in ipairs(buffReminders) do if x.key == full then entry = x end end
+    if not entry then
+        entry = { key = full, owner = v.name }
+        buffReminders[#buffReminders + 1] = entry
+        Report.Count(v.name, "buffreminders")
+    end
+    entry.label, entry.spells, entry.when = spec.label, spells, spec.when
+    entry.icon = (type(spec.icon) == "number" or str(spec.icon)) and spec.icon or nil
+    DUI.Fire("BuffRemindersChanged")
+    return true
+end
+function View.RemoveBuffReminder(v, key)
+    local full = str(key) and v.name .. ":" .. key
+    for i, x in ipairs(buffReminders) do
+        if x.key == full then
+            table.remove(buffReminders, i)
+            Report.Count(v.name, "buffreminders", nil, -1)
+            DUI.Fire("BuffRemindersChanged")
+            return true
+        end
+    end
+    return false
 end
 
 -- Bag groups (1.7): me.AddBagGroup(key, { label, match = fn(item) -> true })
@@ -2024,6 +2081,15 @@ function View.WatchCooldown(v, what, handlers)
     return handle
 end
 
+-- A burst of XP orbs of the plugin's own (1.17): count orbs from x, y
+-- (UIParent units) into the experience bar. It only looks: the bar keeps its
+-- value and no event fires. False while the orbs are off.
+function View.ShowXPOrbs(v, x, y, count)
+    local ns = panelNs()
+    if not (ns and ns.XPOrbs) then return false end
+    return ns.XPOrbs.Show(x, y, count)
+end
+
 -- One proc's moments (1.16): shown, renewed (each with key, stacks), hidden
 -- (key), and changed(state) once now and after each of them.
 local PROC_WATCH = { shown = "ProcShown", renewed = "ProcRenewed", hidden = "ProcHidden" }
@@ -2124,7 +2190,7 @@ function Report.Changers() return changeOrder end
 -- Named hooks (1.3): me.Hook(tbl, "Fn", after), me.Wrap(tbl, "Fn",
 -- fn(original, ...)), me.Unhook(handle). Only on Daylight UI's own tables (the
 -- core, a module's ns, or a table inside either), never a frame and never the
--- game's. Several plugins on one function all keep working, each runs under
+-- game's, even one Daylight UI keeps a reference to. Several plugins on one function all keep working, each runs under
 -- its own name, and a wrap that errors falls back to Daylight UI's own.
 
 local hooked = {} -- tbl -> name -> { orig, wraps = {}, afters = {}, fn }
@@ -2136,22 +2202,41 @@ local function isWidget(t)
     return not ok or type(got) == "function"
 end
 
--- Daylight UI's own: the core table, a module's ns, or a table one or two
--- levels inside either.
-local function ours(tbl)
-    if type(tbl) ~= "table" or tbl == _G or isWidget(tbl) then return false end
-    local roots = { DUI }
-    for _, mod in DUI.Modules() do
-        if type(mod.ns) == "table" then roots[#roots + 1] = mod.ns end
+-- Daylight UI keeps references to some of the game's tables. Those are globals
+-- under the game's names, and hooking one would taint the game's own calls.
+local function gameTable(tbl)
+    for name, v in pairs(_G) do
+        if v == tbl and not (type(name) == "string" and name:find("^DaylightUI")) then return true end
     end
-    for _, root in ipairs(roots) do
-        if root == tbl then return true end
-        for _, a in pairs(root) do
-            if a == tbl then return true end
-            if type(a) == "table" and not isWidget(a) then
-                for _, b in pairs(a) do if b == tbl then return true end end
+    return false
+end
+
+-- How far below the core table or a module's ns a plugin can reach to hook.
+local HOOK_DEPTH = 4
+
+-- Daylight UI's own: the core table, a module's ns, or a table up to
+-- HOOK_DEPTH levels inside either, searched nearest first.
+local function ours(tbl)
+    if type(tbl) ~= "table" or tbl == _G or isWidget(tbl) or gameTable(tbl) then return false end
+    local level, seen = { DUI }, { [DUI] = true }
+    for _, mod in DUI.Modules() do
+        local ns = mod.ns
+        if type(ns) == "table" and not seen[ns] then seen[ns] = true; level[#level + 1] = ns end
+    end
+    for depth = 0, HOOK_DEPTH do
+        local deeper = {}
+        for _, t in ipairs(level) do
+            if t == tbl then return true end
+            if depth < HOOK_DEPTH then
+                for _, v in pairs(t) do
+                    if type(v) == "table" and not seen[v] and v ~= _G and not isWidget(v) then
+                        seen[v] = true
+                        deeper[#deeper + 1] = v
+                    end
+                end
             end
         end
+        level = deeper
     end
     return false
 end
