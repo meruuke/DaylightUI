@@ -575,22 +575,6 @@ T.test("dots: with GUIDs hidden and no plate, only the target is tracked", funct
     _G.C_NamePlate = nil
 end)
 
-T.test("dots: with GUIDs hidden, a hit on a boss frame's unit raises no error", function()
-    local _, Dots = world()
-    hiddenGUIDs()
-    stub.units.boss1 = { name = "Gnoll Chief", reaction = 2, guid = "Creature-3", health = 900, maxHealth = 900 }
-    cast(COR)
-    tick(3)
-    T.noerror(function()
-        stub.FireEvent("UNIT_COMBAT", "boss1", "WOUND", "", stub.Secret(9), SHADOW)
-    end)
-    T.isnil(Dots.KeyOf("boss1"), "no plate to tell it apart by")
-    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
-    stub.units.boss1 = nil
-    stub.SetRestriction("Map", false)
-    _G.C_NamePlate = nil
-end)
-
 T.test("dots: with GUIDs hidden, a hit on your target's target asks no plate", function()
     local _, Dots = world()
     hiddenGUIDs()
@@ -624,26 +608,42 @@ T.test("dots: with GUIDs hidden, a hit on an arena token asks no plate", functio
     _G.C_NamePlate = nil
 end)
 
--- A refusal nobody knows about yet ("softenemy" stands in; boss tokens are
--- known on Retail and skipped before the lookup).
-T.test("dots: with GUIDs hidden, a token the plate lookup refuses is reported and dropped", function()
+T.test("dots: with GUIDs hidden, a hit on a boss token asks no plate", function()
     local _, Dots = world()
     hiddenGUIDs()
-    _G.C_NamePlate = { GetNamePlateForUnit = function(unit)
-        if unit == "softenemy" then error("bad argument #1 to 'get' (unit token not allowed)", 2) end
-    end }
-    stub.units.softenemy = stub.units.target
+    stub.units.boss1 = stub.units.target
     cast(COR)
     tick(3)
     local before, errors = Dots.Left("target"), #stub.errors
     T.noerror(function()
-        stub.FireEvent("UNIT_COMBAT", "softenemy", "WOUND", "", stub.Secret(9), SHADOW)
+        stub.FireEvent("UNIT_COMBAT", "boss1", "WOUND", "", stub.Secret(9), SHADOW)
+    end)
+    T.isnil(Dots.KeyOf("boss1"), "a boss token can't be told apart")
+    T.eq(Dots.Left("target"), before, "the hit is dropped")
+    T.eq(#stub.errors, errors, tostring(stub.errors[errors + 1]))
+    stub.units.boss1 = nil
+    stub.SetRestriction("Map", false)
+    _G.C_NamePlate = nil
+end)
+
+T.test("dots: with GUIDs hidden, a token the plate lookup refuses is reported and dropped", function()
+    local _, Dots = world()
+    hiddenGUIDs()
+    _G.C_NamePlate = { GetNamePlateForUnit = function(unit)
+        if unit == "focus" then error("bad argument #1 to 'get' (unit token not allowed)", 2) end
+    end }
+    stub.units.focus = stub.units.target
+    cast(COR)
+    tick(3)
+    local before, errors = Dots.Left("target"), #stub.errors
+    T.noerror(function()
+        stub.FireEvent("UNIT_COMBAT", "focus", "WOUND", "", stub.Secret(9), SHADOW)
     end)
     T.eq(Dots.Left("target"), before, "the hit is dropped")
     T.eq(#stub.errors, errors + 1, "the refusal is reported once")
     T.truthy(tostring(stub.errors[errors + 1]):find("unit token not allowed", 1, true))
-    T.isnil(Dots.KeyOf("softenemy"))
-    stub.units.softenemy = nil
+    T.isnil(Dots.KeyOf("boss1"))
+    stub.units.boss1 = nil
     stub.SetRestriction("Map", false)
     _G.C_NamePlate = nil
 end)
