@@ -2318,6 +2318,9 @@ function stub.CheckPlateUnit(unit)
     if unit:find("^arena%d+$") then
         error("bad argument #1 to 'get' (Arena<n> unit tokens are not allowed for this call. - Usage: local nameplate = C_NamePlate.GetNamePlateForUnit(unitToken [, includeForbidden]))", 2)
     end
+    if unit:find("^boss%d+$") then
+        error("bad argument #1 to 'get' (Boss<n> unit tokens are not allowed for this call. - Usage: local nameplate = C_NamePlate.GetNamePlateForUnit(unitToken [, includeForbidden]))", 2)
+    end
 end
 
 function stub.SetRestriction(name, on)
