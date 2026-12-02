@@ -4168,3 +4168,52 @@ T.test("quests tracker: a delve draws its scenario, and keeps every quest (not a
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
     undungeon(); undelve()
 end)
+
+-- The game's tracker lists world quests (tracked, or in their area) and bonus
+-- objectives in sections of their own; Daylight UI's showed none.
+local function worldQuests(spec)
+    _G.C_QuestLog.GetNumWorldQuestWatches = function() return #spec.watched end
+    _G.C_QuestLog.GetQuestIDForWorldQuestWatchIndex = function(i) return spec.watched[i] end
+    _G.C_QuestLog.IsWorldQuest = function(id) return spec.world[id] == true end
+    _G.GetTasksTable = function() return spec.tasks end
+    _G.GetTaskInfo = function(id) return spec.inArea[id] == true end
+    _G.C_TaskQuest = {
+        GetQuestInfoByQuestID = function(id) return spec.titles[id] end,
+        GetQuestTimeLeftSeconds = function(id) return spec.left[id] end,
+    }
+    local objectives = _G.C_QuestLog.GetQuestObjectives
+    _G.C_QuestLog.GetQuestObjectives = function(id)
+        if spec.objs[id] then return spec.objs[id] end
+        return objectives(id)
+    end
+end
+local function unworld()
+    _G.GetTasksTable, _G.GetTaskInfo, _G.C_TaskQuest = nil, nil, nil
+end
+
+T.test("quests: world quests and bonus objectives get their own sections, with time left when short", function()
+    local _, ns = load({ quests = { STEW } })
+    worldQuests({ watched = { 900 }, tasks = { 901, 902 }, inArea = { [901] = true, [902] = true },
+                  world = { [900] = true, [901] = true }, titles = { [900] = "Cragpine", [901] = "Void Rift", [902] = "Bog Bounty" },
+                  left = { [900] = 1800, [901] = 90000 },
+                  objs = { [900] = { { text = "0/1 Cragpine slain", numFulfilled = 0, numRequired = 1, finished = false } },
+                           [901] = {}, [902] = {} } })
+    local opts = { width = 226, sizes = { header = 12, title = 12, objective = 11, zone = 10 },
+                   zoneNames = true, compact = false, hideDone = false, filter = "all", folds = {}, caps = false }
+    local b = ns.Layout.Build(ns.Data.Snapshot(), opts, function(_, size) return size + 3 end)
+    local keys = {}
+    for _, x in ipairs(b) do keys[#keys + 1] = x.key end
+    local all = table.concat(keys, ",")
+    T.truthy(all:find("section:bonus,quest:902", 1, true), all)
+    T.truthy(all:find("section:world,quest:900,quest:901", 1, true), all)
+    local cragpine
+    for _, x in ipairs(b) do if x.key == "quest:900" then cragpine = x end end
+    T.eq(cragpine.quest.title, "Cragpine")
+    T.eq(cragpine.quest.timer, 1800, "half an hour left shows")
+    T.truthy(cragpine.quest.world)
+    local kinds = {}
+    for _, l in ipairs(cragpine.lines) do kinds[#kinds + 1] = l.kind end
+    T.eq(table.concat(kinds, ","), "title,obj,timer")
+    for _, x in ipairs(b) do if x.key == "quest:901" then T.isnil(x.quest.timer, "a day left doesn't") end end
+    unworld()
+end)

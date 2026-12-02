@@ -302,6 +302,64 @@ function Data.Scenario()
     return sc
 end
 
+-- World quests and bonus objectives (Retail task quests), as the game's tracker
+-- lists them in sections of their own: the world quests you track, and every task
+-- whose area you're in. They're no part of the watch list, and the log keeps one
+-- only while you're in its area, so one away from it is read from the task API
+-- alone. A world quest's time left shows once it's under Data.WORLD_TIMER.
+-- Returns world, bonus: lists of quests in Data.Quest's shape (q.world / q.bonus).
+Data.WORLD = L["World Quests"]
+Data.BONUS = L["Bonus Objectives"]
+Data.WORLD_TIMER = 3600
+
+local function taskQuest(id, timers, focus)
+    local QL, TQ = C_QuestLog, C_TaskQuest
+    local index = call(api(QL, "GetLogIndexForQuestID"), id)
+    local q = type(index) == "number" and Data.Quest(id, timers, nil, nil, nil, focus)
+    if not q then
+        local title = call(api(TQ, "GetQuestInfoByQuestID"), id) or call(api(QL, "GetTitleForQuestID"), id)
+        if type(title) ~= "string" or title == "" then return nil end
+        q = { id = id, title = title, objs = Data.Objectives(id), money = 0,
+              diff = DaylightUI.Npc.Data.QuestColor(id) }
+        q.state = call(api(QL, "IsComplete"), id) and "ready" or "active"
+        if q.state == "ready" then q.turnIn = Data.READY end
+        if focus == nil then focus = call(api(C_SuperTrack, "GetSuperTrackedQuestID")) end
+        q.focus = focus == id
+    end
+    if not q.timer then
+        local left = call(api(TQ, "GetQuestTimeLeftSeconds"), id)
+        if type(left) == "number" and left > 0 and left < Data.WORLD_TIMER then q.timer = left end
+    end
+    return q
+end
+
+function Data.WorldQuests(timers, focus, skip)
+    local QL = C_QuestLog
+    local world, bonus, seen = {}, {}, {}
+    for id in pairs(skip or {}) do seen[id] = true end
+    local function add(id)
+        if type(id) ~= "number" or seen[id] then return end
+        seen[id] = true
+        local q = taskQuest(id, timers, focus)
+        if not q then return end
+        if call(api(QL, "IsWorldQuest"), id) == true then
+            q.world, q.zone = true, Data.WORLD
+            world[#world + 1] = q
+        else
+            q.bonus, q.zone = true, Data.BONUS
+            bonus[#bonus + 1] = q
+        end
+    end
+    local n = call(api(QL, "GetNumWorldQuestWatches"))
+    for i = 1, type(n) == "number" and n or 0 do add(call(api(QL, "GetQuestIDForWorldQuestWatchIndex"), i)) end
+    local tasks = call(GetTasksTable)
+    for _, id in ipairs(type(tasks) == "table" and tasks or {}) do
+        local inArea = call(GetTaskInfo, id)
+        if inArea == true then add(id) end
+    end
+    return world, bonus
+end
+
 -- Quests to show: the watch list, or (filter "log") every quest in log order
 -- without adding watches.
 local function questIDs(filter, indexOf)
@@ -502,6 +560,9 @@ function Data.Snapshot(filter)
             g.quests[#g.quests + 1] = q
         end
     end
+    local listed = {}
+    for _, g in pairs(byZone) do for _, q in ipairs(g.quests) do listed[q.id] = true end end
+    snap.world, snap.bonus = Data.WorldQuests(timers, focus, listed)
     snap.popups, snap.popupCount = Data.Popups()
     snap.zone = Data.Here(function(name) return byZone[name] ~= nil end)
     snap.here = Data.HereSet(snap.groups, snap.zone)

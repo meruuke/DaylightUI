@@ -246,7 +246,9 @@ function Clicks.Do(k, q)
     elseif k == "share" then
         ns.Journal.Share(q)
     elseif k == "untrack" then
-        if C_QuestLog and C_QuestLog.RemoveQuestWatch then C_QuestLog.RemoveQuestWatch(q.id) end
+        if q.world then
+            if C_QuestLog and C_QuestLog.RemoveWorldQuestWatch then C_QuestLog.RemoveWorldQuestWatch(q.id) end
+        elseif C_QuestLog and C_QuestLog.RemoveQuestWatch then C_QuestLog.RemoveQuestWatch(q.id) end
     elseif k == "abandon" then
         -- A custom yes/no box. The game's QuestMapQuestOptions_AbandonQuest is quest
         -- map Lua, and called tainted its popup broke, the controller UI too.

@@ -352,6 +352,9 @@ function Items.Dim(snap)
     for _, g in ipairs(snap.groups) do
         for _, q in ipairs(g.quests) do if q.item then has[q.id] = true end end
     end
+    for _, list in ipairs({ snap.world or {}, snap.bonus or {} }) do
+        for _, q in ipairs(list) do if q.item then has[q.id] = true end end
+    end
     for id, btn in pairs(buttons) do
         if want[id] and not has[id] then
             btn:SetAlpha(0)

@@ -319,6 +319,13 @@ function Layout.FightOnly(snap)
         end
         out.groups[#out.groups + 1] = { name = g.name, quests = keep }
     end
+    for _, k in ipairs({ "world", "bonus" }) do
+        local keep = {}
+        for _, q in ipairs(snap[k] or {}) do
+            if q.focus or q.item then keep[#keep + 1] = q end
+        end
+        out[k] = keep
+    end
     return out
 end
 
@@ -423,6 +430,17 @@ function Layout.Build(snap, o, measure)
         if not folds.ready then
             Layout.Sort(ready, o)
             for _, q in ipairs(ready) do push(questBlock(q, o, measure, gap)) end
+        end
+    end
+    -- World quests and bonus objectives: their own sections, as in the game's tracker.
+    for _, part in ipairs({ { "bonus", snap.bonus, ns.Data and ns.Data.BONUS or L["Bonus Objectives"] },
+                            { "world", snap.world, ns.Data and ns.Data.WORLD or L["World Quests"] } }) do
+        local list = part[2] or {}
+        if #list > 0 then
+            header(part[1], part[3], tostring(#list))
+            if not folds[part[1]] then
+                for _, q in ipairs(list) do push(questBlock(q, o, measure, gap)) end
+            end
         end
     end
     if #snap.achievements > 0 then
