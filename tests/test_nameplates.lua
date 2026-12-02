@@ -156,6 +156,28 @@ T.test("nameplates: the game's plates (what takes the clicks) cover ours, center
     local point, rel, relPoint, x, y = p:GetPoint(1)
     T.eq(point, "CENTER"); T.eq(rel, plates[1]); T.eq(relPoint, "CENTER")
     T.eq(x, 0); T.eq(y, stub.nameplates.cfg.offsetY, "centered, raised by the Height offset")
+    -- The game's plate grows both ways from its center, so it's taller than the bar
+    -- and name. Only those take the clicks: the box from the name's top to the bar's
+    -- bottom, never the empty half the other side (over the mob itself).
+    local function clickBox()
+        local pad, s = c.clickPad, c.scale
+        local top = c.offsetY + c.height / 2 + c.nameSize + stub.nameplates.Plate.NAME_GAP + 2 + pad
+        local bottom = c.offsetY - c.height / 2 - pad
+        return (c.width + 2 * pad) * s, top * s, (top - bottom) * s
+    end
+    local click = stub.nameplates.Manager.clickOf[plates[1]]
+    T.eq(plates[1].__hit, click)
+    local function checkClick(why)
+        local cw, ctop, ch = clickBox()
+        T.eq(click:GetNumPoints(), 1, why .. ": one anchor, not the whole game plate")
+        local cp, crel, crp, cx, cy = click:GetPoint(1)
+        T.eq(cp, "TOP"); T.eq(crel, plates[1]); T.eq(crp, "CENTER"); T.eq(cx, 0)
+        T.eq(cy, ctop, why .. ": its top at the name's top")
+        T.eq(click:GetWidth(), cw, why .. ": as wide as the bar and margin")
+        T.eq(click:GetHeight(), ch, why .. ": down to the bar's bottom and margin")
+        T.truthy(ch < size[2], why .. ": smaller than the game's plate")
+    end
+    checkClick("default")
     DaylightUI:Set("Nameplates", "height", 20)
     stub.RunTimers()
     T.eq(size[2], select(2, expected()), "again when the bar changes")
@@ -163,6 +185,10 @@ T.test("nameplates: the game's plates (what takes the clicks) cover ours, center
     stub.RunTimers()
     local _, _, _, _, y2 = p:GetPoint(1)
     T.eq(y2, 10, "the height setting nudges it")
+    checkClick("raised plate")
+    DaylightUI:Set("Nameplates", "scale", 1.5)
+    stub.RunTimers()
+    checkClick("scaled plate")
 end)
 
 T.test("nameplates: the level at the bar's left end, in its difficulty color; ?? and + as the game shows them", function()
@@ -568,8 +594,11 @@ T.test("nameplates: cast times are written at once, then every 0.05 s by one sha
         local real = c.time.SetFormattedText
         c.time.SetFormattedText = function(self, ...) writes = writes + 1; return real(self, ...) end
     end
-    stub.units.nameplate1.cast = { name = "Fireball", texture = 1, notInterruptible = false, duration = stub.Duration(2) }
-    stub.units.nameplate3.cast = { name = "Howl", texture = 1, notInterruptible = false, duration = stub.Duration(2) }
+    -- Time left on each cast, moved by hand between ticks.
+    local left = 2
+    local function counting() return { GetRemainingDuration = function() return left end } end
+    stub.units.nameplate1.cast = { name = "Fireball", texture = 1, notInterruptible = false, duration = counting() }
+    stub.units.nameplate3.cast = { name = "Howl", texture = 1, notInterruptible = false, duration = counting() }
     stub.FireEvent("UNIT_SPELLCAST_START", "nameplate1")
     stub.FireEvent("UNIT_SPELLCAST_START", "nameplate3")
     T.eq(writes, 2, "each new cast writes its time at once")
@@ -577,8 +606,19 @@ T.test("nameplates: cast times are written at once, then every 0.05 s by one sha
     local tick = ticker:GetScript("OnUpdate")
     tick(ticker, 0.016); tick(ticker, 0.016)
     T.eq(writes, 2, "not again within 0.05 s")
+    left = 1.9
     tick(ticker, 0.03)
     T.eq(writes, 4, "then every casting plate, once")
+    T.eq(stub.Text(p.cast.time), "1.9")
+    -- The text shows tenths and the ticker runs twice a tenth: a tenth that
+    -- didn't change isn't written again.
+    left = 1.88
+    tick(ticker, 0.06)
+    T.eq(writes, 4, "still 1.9: nothing written")
+    left = 1.84
+    tick(ticker, 0.06)
+    T.eq(writes, 6, "1.8: written")
+    T.eq(stub.Text(p.cast.time), "1.8")
     stub.units.nameplate1.cast, stub.units.nameplate3.cast = nil, nil
     stub.FireEvent("UNIT_SPELLCAST_STOP", "nameplate1")
     stub.FireEvent("UNIT_SPELLCAST_STOP", "nameplate3")
@@ -947,6 +987,105 @@ T.test("nameplates: a tank sees what they hold in red, loose adds in yellow", fu
     threatOn("nameplate1", 0, 60)
     T.near(fillRed(p), S.Soften(0.98, 0.84, 0.26), 1e-6, "on someone else: yellow")
     stub.inGroup = false
+    stub.role = nil
+end)
+
+-- Roles per unit for the other-tank tests: you're the tank, the others say their own.
+local function rolesPerUnit(me)
+    _G.UnitGroupRolesAssigned = function(u)
+        if u == "player" then return me or "TANK" end
+        local x = stub.units[u]
+        return (x and x.role) or "NONE"
+    end
+end
+
+T.test("nameplates: a tank sees a mob another tank holds in its own color, not as a loose add", function()
+    login(function() stub.role = "TANK" end)
+    rolesPerUnit("TANK")
+    stub.units.party1 = { name = "Brick", isPlayer = true, class = "WARRIOR", role = "TANK" }
+    stub.units.party2 = { name = "Zap", isPlayer = true, class = "MAGE", role = "DAMAGER" }
+    stub.SetGroup(true, false, 3)
+    stub.FireEvent("GROUP_ROSTER_UPDATE"); stub.RunTimers()
+    local p = added("nameplate1")
+    local S = DaylightUI.Style
+    local list = function(who, status)
+        stub.units.nameplate1.threatList = { player = { status = 0, scaled = 40, raw = 0, value = 0 },
+                                             [who] = { status = status, scaled = 100, raw = 100, value = 0 } }
+        stub.FireEvent("UNIT_THREAT_LIST_UPDATE", "nameplate1")
+    end
+    list("party1", 3)
+    T.near(fillRed(p), S.Soften(0.19, 0.76, 0.81), 1e-6, "the other tank has it: teal")
+    T.eq(p.threatState, "offtank")
+    T.falsy(p.threatLight:IsShown(), "held by a tank: calm, no pulse")
+    list("party2", 3)
+    T.near(fillRed(p), S.Soften(0.98, 0.84, 0.26), 1e-6, "the mage has it: still yellow")
+    list("party1", 3)
+    stub.units.nameplate1.threatList.player = { status = 3, scaled = 100, raw = 100, value = 0 }
+    stub.units.nameplate1.threatList.party1.status = 0
+    stub.FireEvent("UNIT_THREAT_LIST_UPDATE", "nameplate1")
+    T.near(fillRed(p), S.Soften(0.92, 0.2, 0.18), 1e-6, "taunted back: red")
+    -- The other tank drops their role with nothing else changing: the plate follows.
+    list("party1", 3)
+    stub.units.party1.role = "DAMAGER"
+    stub.FireEvent("PLAYER_ROLES_ASSIGNED"); stub.RunTimers()
+    T.near(fillRed(p), S.Soften(0.98, 0.84, 0.26), 1e-6, "no longer a tank: yellow")
+    stub.SetGroup(false, false, 0)
+    stub.role = nil
+end)
+
+T.test("nameplates: in a raid the main tank counts as a tank, and you never count as your own other tank", function()
+    login(function() stub.role = "TANK" end)
+    rolesPerUnit("TANK")
+    stub.units.raid1 = stub.units.player
+    stub.units.raid2 = { name = "Brick", isPlayer = true, class = "WARRIOR", duty = "MAINTANK" }
+    stub.units.raid3 = { name = "Zap", isPlayer = true, class = "MAGE", role = "DAMAGER" }
+    stub.SetGroup(true, true, 3)
+    stub.FireEvent("GROUP_ROSTER_UPDATE"); stub.RunTimers()
+    local p = added("nameplate1")
+    local S = DaylightUI.Style
+    stub.units.nameplate1.threatList = { player = { status = 0, scaled = 40, raw = 0, value = 0 },
+                                         raid1 = { status = 0, scaled = 40, raw = 0, value = 0 },
+                                         raid2 = { status = 3, scaled = 100, raw = 100, value = 0 } }
+    stub.FireEvent("UNIT_THREAT_LIST_UPDATE", "nameplate1")
+    T.near(fillRed(p), S.Soften(0.19, 0.76, 0.81), 1e-6, "the main tank has it: teal")
+    stub.units.nameplate1.threatList.raid2.status = 0
+    stub.units.nameplate1.threatList.raid3 = { status = 3, scaled = 100, raw = 100, value = 0 }
+    stub.FireEvent("UNIT_THREAT_LIST_UPDATE", "nameplate1")
+    T.near(fillRed(p), S.Soften(0.98, 0.84, 0.26), 1e-6, "a mage has it: yellow")
+    stub.SetGroup(false, false, 0)
+    stub.role = nil
+end)
+
+T.test("nameplates: damage and healers see no other-tank color", function()
+    login(function() stub.role = "DAMAGER" end)
+    rolesPerUnit("DAMAGER")
+    stub.units.party1 = { name = "Brick", isPlayer = true, class = "WARRIOR", role = "TANK" }
+    stub.SetGroup(true, false, 2)
+    stub.FireEvent("GROUP_ROSTER_UPDATE"); stub.RunTimers()
+    local p = added("nameplate1")
+    stub.units.nameplate1.threatList = { player = { status = 0, scaled = 40, raw = 0, value = 0 },
+                                         party1 = { status = 3, scaled = 100, raw = 100, value = 0 } }
+    stub.FireEvent("UNIT_THREAT_LIST_UPDATE", "nameplate1")
+    T.near(fillRed(p), DaylightUI.Style.Soften(0.98, 0.84, 0.26), 1e-6, "on the tank: yellow, as always")
+    stub.SetGroup(false, false, 0)
+    stub.role = nil
+end)
+
+T.test("nameplates: the other tank's color is a setting, and a pair with the gradient style", function()
+    local NP = login(function() stub.role = "TANK" end)
+    rolesPerUnit("TANK")
+    stub.units.party1 = { name = "Brick", isPlayer = true, class = "WARRIOR", role = "TANK" }
+    stub.SetGroup(true, false, 2)
+    stub.FireEvent("GROUP_ROSTER_UPDATE"); stub.RunTimers()
+    local p = added("nameplate1")
+    DaylightUI:Set("Nameplates", "threatOffTank", { 0.5, 0, 1 })
+    stub.units.nameplate1.threatList = { player = { status = 0, scaled = 40, raw = 0, value = 0 },
+                                         party1 = { status = 3, scaled = 100, raw = 100, value = 0 } }
+    stub.FireEvent("UNIT_THREAT_LIST_UPDATE", "nameplate1")
+    T.near(fillRed(p), DaylightUI.Style.Soften(0.5, 0, 1), 1e-6, "your color")
+    T.eq(NP.Plate.THREAT_PAIR.offtank, "THREAT_OFFTANK")
+    T.truthy(DaylightUI.Gradients.Colors("THREAT_OFFTANK"), "its gradient is on the Gradients page")
+    stub.SetGroup(false, false, 0)
     stub.role = nil
 end)
 

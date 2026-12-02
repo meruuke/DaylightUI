@@ -48,6 +48,7 @@ return {
         ["DaylightUI_Skins/Packs/Addons/RXPGuides.lua|f.BottomFrame|UpdateFrame"] = "RestedXP's step list rows, made as a guide loads: dressed",
         ["DaylightUI_Skins/Packs/Addons/RXPGuides.lua|ui|ApplyFrameBackdrop"] = "RestedXP V2 draws every frame's art here: its art hidden, a shell of ours",
         ["DaylightUI_Skins/Packs/Addons/RXPGuides.lua|ui|AddFrameShadow"] = "RestedXP V2's frame shadows: hidden (our shell has its own)",
+        ["DaylightUI_Skins/Packs/Addons/Spoken.lua|owner|method"] = "Spoken's own Lua tables (SpokenEnv modules, SpokenCompendium, Spoken, SpokenLayout, SpokenPlaces): it fires no event when it builds a window, so each is dressed after the method that builds or repaints it",
         ["DaylightUI_Skins/Packs/Addons/RXPGuides.lua|v2|GetGuideWindow"] = "RestedXP V2's guide window, made once: dressed",
         ["DaylightUI_Skins/Packs/Addons/RXPGuides.lua|v2|UpdatePlayerActiveStepItem"] = "RestedXP V2's Step boxes, made and filled as steps come up: dressed",
         ["DaylightUI_Skins/Packs/Addons/RXPGuides.lua|w|UpdateSubTheme"] = "RestedXP V2's guide window: its theme set its font, colors and button art again, ours back",
@@ -107,7 +108,7 @@ return {
         ["Character/Pages/Pet.lua"] = 2,
         ["Character/Pages/PvP.lua"] = 5,
         ["Character/Pages/Reputation.lua"] = 1,
-        ["Character/Sets.lua"] = 3,
+        ["Character/Sets.lua"] = 2,
         ["Character/Slots.lua"] = 2,
         ["Character/StatText.lua"] = 4,
         ["Character/Stats.lua"] = 4,
@@ -182,7 +183,7 @@ return {
         ["DaylightUI_InfoPanel/Drawer.lua"] = 2,
         ["DaylightUI_InfoPanel/Meter.lua"] = 10,
         ["DaylightUI_InfoPanel/MeterHeader.lua"] = 1,
-        ["DaylightUI_InfoPanel/Minimap.lua"] = 2,
+        ["DaylightUI_InfoPanel/Minimap.lua"] = 3, -- reads: UnitPosition (refused where the position is restricted)
         ["DaylightUI_InfoPanel/Report.lua"] = 1,
         ["DaylightUI_InfoPanel/Summary.lua"] = 2,
         ["DaylightUI_InfoPanel/ThreatMeter.lua"] = 8,
@@ -213,7 +214,7 @@ return {
         ["DaylightUI_Quests/GiverTips.lua"] = 2,
         ["DaylightUI_Quests/Items.lua"] = 3,
         ["DaylightUI_Quests/Journal.lua"] = 5,
-        ["DaylightUI_Quests/Nav.lua"] = 6,
+        ["DaylightUI_Quests/Nav.lua"] = 4,
         ["DaylightUI_Quests/QuestieBridge.lua"] = 1,
         ["DaylightUI_Quests/Route.lua"] = 1,
         ["DaylightUI_Quests/Spots.lua"] = 5,
@@ -277,10 +278,13 @@ return {
         ["Social/Data.lua"] = 1,
         ["Social/Window.lua"] = 2,
         ["Sound.lua"] = 1,
-        ["Style.lua"] = 21,
+        ["DaylightUI_Tooltip/Rich/Panel.lua"] = 1, -- reads: UnitIsUnit for a portrait event's unit, may be refused
+        ["DaylightUI_Tooltip/Rich/Rich.lua"] = 1, -- reads: the unit's difficulty for you, may be refused
+        ["Style.lua"] = 23, -- reads: sizes that may be secret (a slant compares them before skipping a layout)
         ["Taint.lua"] = 5,
-        ["Threat.lua"] = 4,
+        ["Threat.lua"] = 6, -- reads: the raid roster's main tank and another tank's threat state, either may be refused
         ["Tour.lua"] = 5,
+        ["Watchdog.lua"] = 1, -- read: issecurevariable on another addon's table, which the client may refuse
         ["Weapons.lua"] = 2,
         ["Windows/Follow.lua"] = 0,
         ["Windows/Keys.lua"] = 1,
@@ -293,5 +297,6 @@ return {
     },
     rules = {
         ["Motion.lua|special-frames"] = "Motion.EscapeFor, the one Escape stand-in every window of ours uses",
+        ["Tips.lua|tooltip-hook"] = "Tips.OnFill, the one tooltip hook every module uses: it skips other addons' hidden scanners",
     },
 }

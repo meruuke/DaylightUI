@@ -73,6 +73,14 @@ local panels = setmetatable({}, { __mode = "k" }) -- undocked chat frame -> its 
 local holder, panel, area -- the corner panel and the chat's spot inside it
 local tabRow, rule -- the tab label layer (on the dock) and the line under the tabs
 
+-- Plugins paint the chat ("chat" kind, API.md): one frame, the holder, whose
+-- parts are Daylight UI's own pieces, never the game's chat windows or tabs.
+local R = DUI.APIReport
+function Chat.ApiOwned(part) return R ~= nil and R.Owned("chat", part) end
+function Chat.ApiPainted()
+    if R and holder and R.Painting("chat") then R.Painted("chat", holder) end
+end
+
 local function kind(obj)
     return type(obj) == "table" and obj.GetObjectType and obj:GetObjectType() or nil
 end
@@ -83,11 +91,22 @@ local function clear(tex)
     if kind(tex) == "Texture" then tex:SetTexture(nil) end
 end
 
+-- Moved onto a hidden frame of Daylight UI's rather than hooked: a script on the
+-- game's piece runs inside the game's own call that shows it, and the rest of
+-- that call (the chat's fades) then ran tainted and errored on secret alphas.
+local attic
 local function keepHidden(f)
-    if type(f) ~= "table" or hidden[f] or not f.HookScript then return end
+    if type(f) ~= "table" or hidden[f] or not f.SetParent then return end
+    if f.IsProtected and f:IsProtected() and InCombatLockdown() then
+        DUI.AfterCombat(function() keepHidden(f) end, f)
+        return
+    end
+    if not attic then
+        attic = CreateFrame("Frame")
+        attic:Hide()
+    end
     hidden[f] = true
-    f:Hide()
-    f:HookScript("OnShow", function(self) self:Hide() end)
+    f:SetParent(attic)
 end
 
 -- Sets the Daylight font on a FontString or chat frame, keeping the game's size, and only
@@ -169,6 +188,41 @@ local INPUT_TEXTS = { "header", "headerSuffix", "languageHeader" }
 local function fontInput(eb)
     inputFont(eb)
     for _, key in ipairs(INPUT_TEXTS) do inputFont(eb[key]) end
+end
+
+-- The label the game writes before the typed text ("[1. General - Zone]: ") gets
+-- the channel's short tag, like the lines. The game rewrites it whenever the box
+-- opens or changes channel, so it's checked while typing; the typed text then
+-- starts after the shorter label (the game's inset minus the width saved).
+-- Only the label's and box's own methods are called: nothing written on them.
+local shortHeader = setmetatable({}, { __mode = "k" }) -- the label Daylight UI last wrote, per box
+local function plain(...)
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if type(v) ~= "number" or secret(v) then return false end
+    end
+    return true
+end
+function Chat.ShortHeader(eb, typing)
+    if not typing then return end
+    local header, suffix = eb.header, eb.headerSuffix
+    if type(header) ~= "table" or not header.GetText then return end
+    local text = header:GetText()
+    if text == nil or secret(text) or text == shortHeader[eb] then return end
+    local short = ns.Tags.Header(text)
+    if not short or ns.Tags.Protected() then return end
+    local suffixShown = type(suffix) == "table" and suffix.IsShown and suffix:IsShown()
+    if secret(suffixShown) then return end
+    local before = suffixShown and header:GetWidth() + suffix:GetWidth() or header:GetStringWidth()
+    local left, right, top, bottom = eb:GetTextInsets()
+    if not plain(before, left, right, top, bottom) then return end
+    header:SetWidth(0)
+    header:SetText(short)
+    if suffixShown then suffix:Hide() end
+    shortHeader[eb] = short
+    local after = header:GetStringWidth()
+    if not plain(after) then return end
+    eb:SetTextInsets(math.max(0, left - before + after), right, top, bottom)
 end
 
 -- The chat windows, in one list rebuilt on every call (the watcher asks a few
@@ -276,7 +330,7 @@ end
 local function dressShell(p, back)
     local s = Style.Shell(p, lookOf(back))
     if not s then return end
-    Chat.PaintBorder(s)
+    if not Chat.ApiOwned("panel") then Chat.PaintBorder(s) end
 end
 
 -- Applies the border settings to every chat panel (on a setting or style change,
@@ -346,13 +400,16 @@ end
 -- The corner panel
 
 -- The chat's size inside the panel. When set to match and the info panel exists,
--- it's the info panel's size with its meter out (body height; meter width, gap
--- and minimap across). Otherwise the chat's own settings.
+-- it's the info panel's size with its meter out beside the map (the panel's
+-- resting height; meter width, gap and minimap across). The resting height
+-- leaves out a meter sliding out of the map's top or bottom, so the chat never
+-- changes size as the meter comes and goes. Otherwise the chat's own settings.
 function Chat.Size()
     local body = _G.DaylightUIInfoPanelBody
-    if cfg.matchInfo and type(body) == "table" and (body:GetHeight() or 0) > 0 then
+    local rest = type(body) == "table" and type(DUI.InfoPanelRest) == "function" and DUI.InfoPanelRest() or 0
+    if cfg.matchInfo and rest > 0 then
         local inset = Pixel.Px(body, Style.BorderPx(body)) + Chat.INFO_PAD
-        local inner = body:GetHeight() - 2 * inset
+        local inner = rest - 2 * inset
         local meter = DUI:Get("InfoPanel", "meter.width") or 0
         local mapOn = DUI:Get("InfoPanel", "map.enabled")
         local w = meter + (mapOn and (inner + inset) or 0)
@@ -400,7 +457,9 @@ local function buildPanel()
     -- The login fade-in outlines the chat even with its background off (its panel
     -- border is traced while it shows).
     DUI.Fade.RevealAlso(function() if not panel:IsShown() then return holder end end)
+    if R then R.Made("chat", holder) end
 end
+
 
 -- The Scale slider (and the wheel over the chat's unlock handle) scales the panel
 -- and the game's docked windows with their tab row together, so the text grows
@@ -534,7 +593,10 @@ end
 -- tab row. The game resets them at times (layout loading, chat style changes),
 -- so put them back whenever they've moved.
 local function anchoredTo(f, rel, n)
-    if f:GetNumPoints() ~= n then return false end
+    -- In a dungeon the game can hand back a secret count here (seen in game).
+    -- It can't be compared, so the frame is simply placed again.
+    local count = f:GetNumPoints()
+    if secret(count) or count ~= n then return false end
     local _, r = f:GetPoint(1)
     return r == rel
 end
@@ -1228,6 +1290,7 @@ function Chat.Input(dt)
             eb:EnableMouse(typing)
         end
         ns.Feel.InputColor(eb, typing)
+        Chat.ShortHeader(eb, typing)
     end
     if ns.Box.On() then ns.Box.Typing(any) end
     inputBusy = any or easing
@@ -1359,6 +1422,9 @@ function Chat.Build(mod)
         Chat.Layout()
         Chat.Pass()
     end)
+    -- Its resting size changes after the setting that changed it (in a fight the
+    -- info panel waits for the fight's end): match it then too.
+    DUI.On("InfoPanelRestChanged", function() Chat.Layout() end)
     DUI.On("SettingChanged", function(scope, path)
         if scope == "InfoPanel" then Chat.Layout() end
         -- Idle fade just turned on (even mid-fight, before Chat.Refresh): start its clock
@@ -1399,4 +1465,29 @@ function Chat.Refresh(mod)
     Chat.Wake()
     Chat.WakeSide()
     Chat.UpdateFade()
+    Chat.ApiPainted()
+end
+
+-- The chat's pieces for plugins (after every table they come from is declared).
+if R then
+    R.Parts("chat", function()
+        local floats, inputs, tabs = {}, {}, {}
+        for _, p in pairs(panels) do floats[#floats + 1] = Style.GetShell(p) end
+        for _, back in pairs(ns.Feel.InputBacks()) do inputs[#inputs + 1] = Style.GetShell(back) end
+        for _, label in pairs(labels) do tabs[#tabs + 1] = label end
+        local Box = ns.Box
+        local side = Box.side and Box.side.panel
+        return {
+            panel = panel and Style.GetShell(panel), area = area, rule = rule, tabRow = tabRow, labels = tabs,
+            floats = floats, inputs = inputs, side = side and Style.GetShell(side),
+            box = Box.main and Box.main.frame, boxTopLine = Box.main and Box.main.topLine,
+            boxTabs = Box.main and Box.main.buttons, sideTabs = Box.side and Box.side.buttons,
+        }
+    end)
+    R.Info("chat", function() return { style = ns.Box.On() and "daylight" or "classic" } end)
+    R.Repainter("chat", function()
+        Chat.DressPanels()
+        ns.Box.Repaint()
+        ns.Feel.ResetInputColors()
+    end)
 end

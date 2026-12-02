@@ -95,7 +95,7 @@ local function noTint(key, ...)
     end
 end
 
-local SIZE = { min = 60, max = 400 }
+local SIZE = { min = 60, max = 600 }
 
 local NAME_COLORS = { global = "Same as the Look page", white = "White", class = "Class and reaction",
     classGradient = "Class gradient", custom = "One color" }
@@ -1606,7 +1606,7 @@ local function tabCard(id, onRow)
               order = { "fit", "full", "fixed" },
               desc = "Fit the name grows and shrinks with each name. Full width runs along the whole top of the frame.",
               disabled = noTab, hidden = onRow },
-            { type = "slider", key = k("widthPx"), label = "Fixed name tab width", min = 30, max = 400, step = 1,
+            { type = "slider", key = k("widthPx"), label = "Fixed name tab width", min = 30, max = 600, step = 1,
               desc = "How wide the name tab is when Name tab width is Fixed width.", unit = "px", disabled = function(get) return noTab(get) or get(k("width")) ~= "fixed" end, hidden = onRow },
             { type = "slider", key = f("tabHeight"), label = "Name tab height", min = 10, max = 28, step = 1, unit = "px",
               desc = "How tall the tab holding the name above the frame is.",
@@ -2306,6 +2306,12 @@ local function framePage(id, label, desc, opts)
         extras[#extras + 1] = { type = "toggle", key = k("showClassification"), label = "Elite and rare crest",
             desc = "Gold for elites and bosses, silver for rares: a dragon around the portrait, or a small horned-helm crest on the name tab when portraits are off.",
             disabled = shown }
+        extras[#extras + 1] = { type = "toggle", key = k("crestCircle"), label = "Crest circle",
+            desc = "The dark circle and ring behind the crest's helm. Off: the helm alone, a little bigger, with a dark edge.",
+            disabled = offAny(k("enabled"), k("showClassification")) }
+        extras[#extras + 1] = { type = "toggle", key = k("eliteOutline"), label = "Elite outline",
+            desc = "With no portrait and no name tab, the frame's border turns gold for elites and silver for rares. Off: the usual border, the crest still shows.",
+            disabled = offAny(k("enabled"), k("showClassification")) }
     end
     if opts.portrait then
         extras[#extras + 1] = { type = "toggle", key = k("showLevel"), label = "Level",
@@ -2313,6 +2319,9 @@ local function framePage(id, label, desc, opts)
                 .. ", colored by how hard the unit is for you." .. needHome,
             disabled = homeDis }
         local levelOff = function(get) return homeDis(get) or get(k("showLevel")) == false end
+        extras[#extras + 1] = { type = "toggle", key = k("levelCircle"), label = "Level circle",
+            desc = "The circle behind the level (the tag, on a portrait set into the frame). Off: just the number, a little bigger, with a dark edge.",
+            disabled = levelOff }
         extras[#extras + 1] = { type = "dropdown", key = k("levelPos"), label = "Level position", values = LEVEL_SPOTS,
             order = LEVEL_ORDER, desc = "Where the level badge sits: on the portrait, under it at the ring's foot, or any spot on or around the frame. You can also drag it in Design mode.", disabled = levelOff }
         extras[#extras + 1] = { type = "slider", key = k("levelX"), label = "Level left / right", min = -50, max = 50, step = 1,
@@ -2987,7 +2996,7 @@ local PARTY_CAST = {
           desc = "Moves the detached cast bars sideways from their side.", disabled = notOwnBar("party") },
         { type = "slider", key = "partyCastbar.y", label = "Party cast bar up / down", min = -100, max = 100, step = 1, unit = "px",
           desc = "Moves the detached cast bars up or down from their side.", disabled = notOwnBar("party") },
-        { type = "slider", key = "partyCastbar.width", label = "Party cast bar width", min = 40, max = 400, step = 1,
+        { type = "slider", key = "partyCastbar.width", label = "Party cast bar width", min = 40, max = 600, step = 1,
           desc = "How wide each detached cast bar is. Under the frame it matches the frame's width.",
           disabled = notOwnBar("party") },
         { type = "slider", key = "partyCastbar.height", label = "Party cast bar height", min = 6, max = 40, step = 1,
@@ -3364,7 +3373,7 @@ ns.OPTIONS = { pages = {
             { type = "toggle", key = "druid.attach", invert = true, label = "Detach the druid form bars",
               desc = "Takes the bars away from the player frame so you can move them on their own (/dui unlock). When off, they stay with the player frame.",
               disabled = dis },
-            { type = "slider", key = "druid.width", label = "Druid form bars width", min = 0, max = 400, step = 1, unit = "px",
+            { type = "slider", key = "druid.width", label = "Druid form bars width", min = 0, max = 600, step = 1, unit = "px",
               desc = "How long each bar is. 0 fits the layout: the player frame's width under it, 94 over it, 47 beside each form icon.",
               disabled = function(get) return get("druid.enabled") ~= true or (get("druid.attach") == true and get("druid.layout") == "under") end },
             { type = "slider", key = "druid.height", label = "Druid form bars height", min = 3, max = 30, step = 1, unit = "px",
@@ -3454,7 +3463,7 @@ ns.OPTIONS = { pages = {
               disabled = function(get) return get("personal.enabled") ~= true or get("personal.follow") == "fixed" end },
         } },
         { label = "Bars", items = {
-            { type = "slider", key = "personal.width", label = "Personal display width", min = 60, max = 400, step = 1, unit = "px",
+            { type = "slider", key = "personal.width", label = "Personal display width", min = 60, max = 600, step = 1, unit = "px",
               desc = "How wide the bars are.", disabled = off("personal.enabled") },
             DaylightUI.Options.EndRows({ name = "Personal display", disabled = off("personal.enabled"),
                 note = "Docked cast and swing bars are cut at the same ends, leaning the usual way.",
@@ -3487,6 +3496,9 @@ ns.OPTIONS = { pages = {
               desc = "How tall the power bar is.",
               disabled = function(get) return get("personal.enabled") ~= true or get("personal.showPower") ~= true end },
             PERSONAL_POWER[1], PERSONAL_POWER[2], PERSONAL_POWER[3], PERSONAL_POWER[4],
+            { type = "toggle", key = "personal.druidMana", since = "2.6", label = "Personal druid mana in forms",
+              desc = "Druids: a thin mana strip along the bottom of the power bar while a form hides your mana.",
+              disabled = function(get) return get("personal.enabled") ~= true or get("personal.showPower") ~= true end },
             strataRow("personal.strata", "Personal display layer", "The layer the personal display draws in. Low keeps it under your other frames.",
                 off("personal.enabled")),
         } },

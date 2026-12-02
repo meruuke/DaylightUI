@@ -499,7 +499,7 @@ local function unhook()
     changed()
 end
 
--- Move back / forward: swap places with the spell before or after it.
+-- Move forward / back: swap places with the spell before (toward the front) or after it.
 local function before() local set, id = picked(); return id and (Data.Neighbors(set, id)) or nil end
 local function after() local set, id = picked(); return id and select(2, Data.Neighbors(set, id)) or nil end
 local function swapWith(other)
@@ -555,12 +555,24 @@ Card.ROWS = {
         { show = isShieldIcon, item = spell("shieldAmount", { type = "toggle", label = "Show shield amount",
             desc = "How much the shield can still soak, on the icon in place of its time. Its size and color are the cooldown numbers'." }) },
         { head = L["Glow"], show = function() return true end },
+        -- The game lights only a few spells on Forever (Riposte after a parry,
+        -- Shadow Trance), but those it does light glow here unless turned off.
+        { show = function() return true end, item = spell("glow", { type = "toggle", label = "Glow on proc",
+            desc = "Glows when the game lights the spell up, like Riposte after a parry." }) },
         { show = function() return true end, item = spell("glowStyle", { type = "dropdown", label = "Style",
-            choices = function() return DUI.Motion.GlowChoices(nil, { "ring", "Ring" }) end,
+            choices = function()
+                -- Ring, the shapes, then the lights.
+                local values, order = DUI.Motion.GlowChoices(nil, { "ring", "Ring" })
+                for i, key in ipairs(DUI.Widgets.SIGNAL_ORDER) do
+                    values[key] = DUI.Widgets.SIGNAL_NAMES[key]
+                    table.insert(order, i + 1, key)
+                end
+                return values, order
+            end,
             -- Each style plays on the spell in the editor as the mouse rests on it.
             hover = function(k) Card.PreviewGlow(k) end,
             onPick = function(k) Card.PreviewGlow(k) end,
-            desc = "How this spell glows when its other settings ask for it (ready, usable, buff up or missing, time to recast): the game's spell alert ring, or a soft light moving round its edge." }) },
+            desc = "How this spell glows when its other settings ask for it (ready, usable, buff up or missing, time to recast): a ring, a shape round its edge, or a soft light moving round it." }) },
         { head = L["Swipe"], show = isIcon },
         { show = both(isIcon, isCooldown), item = spell("noSwipe", { type = "toggle", label = "Hide on cooldown",
             desc = "No dark sweep over the icon while the spell is on cooldown." }) },
@@ -602,7 +614,7 @@ Card.ROWS = {
             values = { tr = "Top right", tl = "Top left", br = "Bottom right", center = "Middle", bottom = "Bottom" },
             order = { "tr", "tl", "br", "center", "bottom" } }) },
         { head = L["Bar"], show = isBar },
-        { show = isBar, item = look("width", { type = "slider", label = "Width", min = 60, max = 400, step = 1, unit = "px" }) },
+        { show = isBar, item = look("width", { type = "slider", label = "Width", min = 60, max = 600, step = 1, unit = "px" }) },
         { show = isBar, item = look("height", { type = "slider", label = "Height", min = 10, max = 40, step = 1, unit = "px" }) },
         { show = isBar, item = look("icon", { type = "toggle", label = "Show icon" }) },
         { show = isShield, item = spell("fillBy", { type = "dropdown", label = "Fills by",
@@ -666,7 +678,7 @@ Card.ROWS = {
         { show = both(chainHas("icon"), several), item = look("size", { type = "slider", label = "Icon size",
             min = 16, max = 64, step = 1, unit = "px" }, true) },
         { show = both(chainHas("bar"), several), item = look("width", { type = "slider", label = "Bar width",
-            min = 60, max = 400, step = 1, unit = "px" }, true) },
+            min = 60, max = 600, step = 1, unit = "px" }, true) },
         { show = both(chainHas("bar"), several), item = look("height", { type = "slider", label = "Bar height",
             min = 10, max = 40, step = 1, unit = "px" }, true) },
         { show = chainHas("bar"), item = look("color", { type = "dropdown", label = "Bar color",
@@ -715,8 +727,6 @@ Card.ROWS = {
         { show = both(isIcon, isCooldown), item = spell("desat", { type = "dropdown", label = "Gray out",
             values = { game = "Default", grey = "Gray", color = "Stay colored" }, order = { "game", "grey", "color" } }) },
         -- Usable applies to cooldowns only; Buff only has nothing to be usable.
-        -- WoW Forever fires no proc alerts, so there's no proc glow row (its code
-        -- stays idle in CdmEffects). Turned on for Slice and Dice, nothing glowed.
         { head = L["Usable"], show = isCooldown },
         { show = isCooldown, item = spell("onUnusable", { type = "dropdown", label = "Not usable",
             values = { show = "Show", fade = "Fade", hide = "Hide" }, order = { "show", "fade", "hide" },
@@ -779,11 +789,11 @@ Card.ROWS = {
         -- Side by side as halves, always both in a group of several, with the one
         -- that has nowhere to go grayed. Hiding one made the other jump around.
         { show = several, half = 1,
-          item = { type = "button", key = "cdm.card.back", label = "Swap with the one before", text = "Move back",
+          item = { type = "button", key = "cdm.card.forward", label = "Swap with the one before", text = "Move forward",
             desc = "Trades places with the spell before it in the group. Each keeps its own look and options.",
             func = swapWith(before), disabled = function() return before() == nil end } },
         { show = several, half = 2,
-          item = { type = "button", key = "cdm.card.forward", label = "Swap with the one after", text = "Move forward",
+          item = { type = "button", key = "cdm.card.back", label = "Swap with the one after", text = "Move back",
             desc = "Trades places with the spell after it in the group. Each keeps its own look and options.",
             func = swapWith(after), disabled = function() return after() == nil end } },
         { head = L["When to show"], show = always },

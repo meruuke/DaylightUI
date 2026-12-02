@@ -607,6 +607,30 @@ T.test("the personal combo row takes its own size and nudges", function()
     T.truthy(h.comboReach > reach, "what's docked under it moves down past it")
 end)
 
+-- The pips take both of the display's ends, each leaning its own way: with
+-- the left end at / and the right at \ they used to follow the right alone.
+T.test("the personal combo pips follow both of the display's ends", function()
+    local DUI, _, PR = login("ROGUE", "ENERGY")
+    local Style = DUI.Style
+    local c = PR.frame.combo
+    T.eq(Style.GetSlant(c.pips[1]).side, "right", "the right end alone by default")
+    DUI:Set("UnitFrames", "personal.slantLeft", true)
+    DUI:Set("UnitFrames", "personal.slantUnder", true)
+    DUI:Set("UnitFrames", "personal.slantUnderLeft", true)
+    stub.RunTimers()
+    for i, pip in ipairs(c.pips) do
+        T.eq(Style.GetSlant(pip).side, "both", "pip " .. i .. " angled at both ends")
+        T.eq(Style.GetSlant(pip).under, "both", "pip " .. i .. " flipped at both ends")
+    end
+    DUI:Set("UnitFrames", "personal.slantUnder", false)
+    stub.RunTimers()
+    T.eq(Style.GetSlant(c.pips[1]).under, "left", "only the left end flipped")
+    DUI:Set("UnitFrames", "personal.slant", false)
+    stub.RunTimers()
+    T.eq(Style.GetSlant(c.pips[1]).side, "left", "the left end alone")
+    T.eq(Style.GetSlant(c.pips[1]).under, "left", "still flipped")
+end)
+
 T.test("hidden while dead, back when alive", function()
     local _, _, PR = login()
     stub.units.player.dead = true
@@ -1353,4 +1377,60 @@ T.test("bar ends: the personal display's four shapes; heals lean with it, docked
         local cb = S.GetSlant(ns.playerCastbar)
         T.eq(cb.side, ownSide, c[5]); T.eq(cb.under, ownUnder, c[5] .. ": docked bars keep their own ends")
     end
+end)
+
+T.test("a druid in a form sees their mana on the personal display, and it keeps up", function()
+    local DUI, ns, PR = login("DRUID", "MANA")
+    local u = stub.units.player
+    u.mana, u.maxMana = 800, 1000
+    stub.combat = true
+    for _ = 1, 4 do stub.Advance(0.1); DUI.Fade.Step(); DUI.Fade.Animate(0.1) end
+    local strip = PR.frame.body.altMana
+    T.truthy(strip, "the personal display has its own strip")
+    T.falsy(strip:IsShown(), "caster form: the bar is mana already")
+    -- Into cat form mid-fight.
+    u.powerToken, u.power, u.maxPower = "ENERGY", 100, 100
+    stub.FireEvent("UNIT_DISPLAYPOWER", "player")
+    T.truthy(strip:IsShown())
+    T.eq(stub.Plain(strip.__value), 800); T.eq(stub.Plain(strip.__max), 1000)
+    T.truthy(strip:GetHeight() < PR.frame.powerBar:GetHeight(), "a thin strip along the power bar")
+    local r, g, b = unpack(strip.__barColor)
+    T.truthy(b > r and b > g, "painted mana blue")
+    -- Mana regen in form, while the energy holds still.
+    u.mana = 850
+    stub.FireEvent("UNIT_POWER_FREQUENT", "player", "MANA")
+    T.eq(stub.Plain(strip.__value), 850, "the strip follows the mana")
+    -- The druid form bars' own mana row lives elsewhere: this one stays.
+    if ns.DruidBars then ns.DruidBars.ShowsMana = function() return true end end
+    stub.FireEvent("UNIT_DISPLAYPOWER", "player")
+    T.truthy(strip:IsShown(), "the form bars' mana row doesn't hide the personal display's strip")
+    -- Its own switch.
+    DUI:Set("UnitFrames", "personal.druidMana", false)
+    stub.combat = false; stub.FireEvent("PLAYER_REGEN_ENABLED"); stub.combat = true
+    stub.FireEvent("UNIT_DISPLAYPOWER", "player")
+    T.falsy(strip:IsShown(), "switched off")
+    DUI:Set("UnitFrames", "personal.druidMana", true)
+    stub.combat = false; stub.FireEvent("PLAYER_REGEN_ENABLED"); stub.combat = true
+    stub.FireEvent("UNIT_DISPLAYPOWER", "player")
+    T.truthy(strip:IsShown())
+    -- Back to caster form.
+    u.powerToken, u.power, u.maxPower = "MANA", 850, 1000
+    stub.FireEvent("UNIT_DISPLAYPOWER", "player")
+    T.falsy(strip:IsShown())
+end)
+
+T.test("other classes never get the personal display's mana strip", function()
+    local _, _, PR = login("ROGUE", "ENERGY")
+    stub.FireEvent("UNIT_DISPLAYPOWER", "player")
+    local strip = PR.frame.body.altMana
+    T.truthy(not strip or not strip:IsShown())
+end)
+
+T.test("the personal display's power bar off takes the mana strip with it", function()
+    local DUI, _, PR = login("DRUID", "ENERGY")
+    stub.units.player.mana, stub.units.player.maxMana = 500, 1000
+    DUI:Set("UnitFrames", "personal.showPower", false)
+    stub.FireEvent("UNIT_DISPLAYPOWER", "player")
+    local strip = PR.frame.body.altMana
+    T.truthy(not strip or not strip:IsShown())
 end)

@@ -219,6 +219,92 @@ T.test("info panel: Below, the player's meter windows line up under the meter an
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
+-- A player's report: with the meter under the map, a second meter window put
+-- right under the panel by hand kept its own spot, so it lay over the quest
+-- tracker once the meter slid out, at its own width. Dropped there, it joins
+-- the column: as wide as the panel, moving with the meter, the tracker under it.
+T.test("info panel: Below, a meter window dropped under the panel joins the column and the quest tracker goes under it", function()
+    local DUI = login()
+    local ns = stub.infopanel
+    local P, MF, Tr = ns.Panel, ns.MeterFrame, ns.Tracker
+    DUI.questsOwnTracker = true
+    DUI.QuestItemsShown = function() return false end
+    -- The fake game has no layout: the panel pinned by its top-right corner.
+    local TOP, RIGHT = 1000, 1900
+    function P.holder:GetTop() return TOP end
+    function P.holder:GetBottom() return TOP - self:GetHeight() end
+    function P.holder:GetRight() return RIGHT end
+    function P.holder:GetLeft() return RIGHT - self:GetWidth() end
+    function P.panel:GetRight() return RIGHT end
+    function P.panel:GetBottom() return TOP - P.holder:GetHeight() end
+    function P.panel:GetTop() return P.panel:GetBottom() + self:GetHeight() end
+    local function y() return select(5, Tr.anchor:GetPoint(1)) end
+    local function glide() local d = DUI.Motion.Driver(); if d then stub.RunOnUpdate(d, 1) end end
+    DUI:Set("InfoPanel", "map.meterSide", "below")
+    -- The panel's meter only in a fight: folded now, out at the pull.
+    DUI:Set("InfoPanel", "meter.inCombat", true)
+    settle()
+    local id = ns.Windows.Add("damage")
+    stub.RunTimers()
+    settle()
+    local h = MF.hosts[id]
+    local f, key = h.frame, MF.Key(id)
+    local function ownWidth()
+        for _, e in ipairs(ns.Windows.Own()) do if e.id == id then return e.cfg.width end end
+    end
+    T.eq(select(2, f:GetPoint(1)), P.holder, "a new window docks under the panel")
+    T.near(f:GetWidth(), P.holder:GetWidth(), 0.01, "as wide as the panel, lined up with it")
+    T.truthy(MF.ColumnWide(id), "its Window width row is hidden then")
+    -- Moved away by hand: its own spot, its own width.
+    local function at(top, right)
+        function f:GetTop() return top end
+        function f:GetBottom() return top - self:GetHeight() end
+        function f:GetRight() return right end
+        function f:GetLeft() return right - self:GetWidth() end
+    end
+    DUI.DB.Positions()[key] = { -300, -200 }
+    at(400, 900)
+    DUI.Movers.Apply(key)
+    ns.RefreshMeters(ns.module)
+    stub.RunTimers()
+    T.truthy(DUI.DB.Positions()[key], "dropped elsewhere: it keeps its spot")
+    T.eq(select(2, f:GetPoint(1)), UIParent)
+    T.near(h.area:GetWidth(), ownWidth(), 0.01, "its own width")
+    T.falsy(MF.ColumnWide(id), "its Window width row shows")
+    -- Dropped flush under where the meter's edge is once it's out (the magnet's
+    -- spot), right edges lined up: it joins the column again.
+    local g = P.geo
+    at(TOP - (g.top + g.base + g.room), RIGHT)
+    DUI.Movers.Apply(key)
+    ns.RefreshMeters(ns.module)
+    stub.RunTimers()
+    T.isnil(DUI.DB.Positions()[key], "attached: its own spot let go")
+    T.eq(select(2, f:GetPoint(1)), P.holder, "hangs from the panel")
+    T.near(f:GetWidth(), P.holder:GetWidth(), 0.01, "as wide as the panel again")
+    Tr.Apply(DUI:Get("InfoPanel", "tracker"))
+    glide()
+    local hh = f:GetHeight()
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow - hh - MF.GAP, 0.01, "the tracker under the window")
+    -- The pull: the meter slides out, the window rides its edge, the tracker under both.
+    stub.FireEvent("PLAYER_REGEN_DISABLED")
+    stub.EnterCombat()
+    stub.RunOnUpdate(P.slide.driver, P.SLIDE / 2)
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow - hh - MF.GAP, 0.01, "mid-slide, under the window")
+    stub.RunOnUpdate(P.slide.driver, P.SLIDE * 2)
+    glide()
+    T.truthy(P.slide.p > 0.99, "the meter is out")
+    T.eq(select(2, f:GetPoint(1)), P.holder, "the window still hangs from the panel")
+    T.near(y(), P.panel:GetBottom() - P.GAP - P.tabBelow - hh - MF.GAP, 0.01, "under the meter and the window")
+    stub.LeaveCombat()
+    -- Beside the map there's no column: its own width again.
+    DUI:Set("InfoPanel", "map.meterSide", "left")
+    settle()
+    stub.RunTimers()
+    T.near(h.area:GetWidth(), ownWidth(), 0.01, "beside the map: its own width")
+    DUI.QuestItemsShown = nil
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
 T.test("info panel: Below, the quest tracker glides down with the meter and the docked windows, never in a fight", function()
     local DUI = login()
     local ns = stub.infopanel
@@ -513,11 +599,13 @@ T.test("info panel: the XP bar shows the XP waiting in finished quests, rested a
     -- A quest done: it grows; turned in, it shrinks.
     log[3].done = true
     stub.FireEvent("QUEST_LOG_UPDATE")
+    stub.RunTimers()   -- counted once a frame
     T.eq(XP.bankedXP, 1300)
     T.eq(XP.banked:GetValue(), 1200, "capped at the level's end")
     T.eq(XP.rested:GetValue(), 1200)
     table.remove(log, 2)
     stub.FireEvent("QUEST_LOG_UPDATE")
+    stub.RunTimers()
     T.eq(XP.bankedXP, 1050)
     -- The switch off: gone, rested back on the fill.
     DUI:Set("InfoPanel", "xp.banked", false)
@@ -678,6 +766,52 @@ T.test("info panel: XP hover details open toward the screen's middle, or where p
     T.eq(XP.TipSide(f), "above", "a wide bar at the bottom: above")
     DUI:Set("InfoPanel", "xp.tipSide", "below")
     T.eq(XP.TipSide(f), "below", "picked by hand")
+end)
+
+-- A bar moved to the screen's bottom edge: its details stay on screen.
+T.test("info panel: XP hover details never run off the screen", function()
+    local DUI = login()
+    local XP = stub.infopanel.XP
+    local f, tip = XP.frame, GameTooltip
+    local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+    -- A filled tooltip's size; the fake GameTooltip here has no lines to measure.
+    tip.__w, tip.__h = 250, 120
+    local function hover()
+        f.__scripts.OnEnter(f)
+        local p, rel, rp = tip:GetPoint(1)
+        f.__scripts.OnLeave(f)
+        return p, rel, rp
+    end
+    -- Narrow, bottom left: beside it, growing up from its bottom edge.
+    f.__w, f.__h, f.__center = 200, 10, { 150, 8 }
+    local p, rel, rp = hover()
+    T.eq(rel, f, "anchored to the bar")
+    T.eq(p, "BOTTOMLEFT", "grows up, not down past the bottom")
+    T.eq(rp, "BOTTOMRIGHT")
+    -- Narrow, top left: hangs down as before.
+    f.__center = { 150, sh - 20 }
+    p, _, rp = hover()
+    T.eq(p, "TOPLEFT", "hangs down from the top as before")
+    T.eq(rp, "TOPRIGHT")
+    -- Picked "below" on a bar at the bottom: opens above instead.
+    DUI:Set("InfoPanel", "xp.tipSide", "below")
+    f.__w, f.__center = sw / 2, { sw / 2, 8 }
+    p, _, rp = hover()
+    T.eq(p, "BOTTOM", "no room below: above")
+    T.eq(rp, "TOP")
+    -- Picked "right" on a bar at the right edge: opens left instead.
+    DUI:Set("InfoPanel", "xp.tipSide", "right")
+    f.__w, f.__center = 200, { sw - 100, sh / 2 + 100 }
+    p, _, rp = hover()
+    T.eq(p, "TOPRIGHT", "no room right: left")
+    T.eq(rp, "TOPLEFT")
+    -- Above a narrow bar in the bottom left corner: lined up with its left edge.
+    DUI:Set("InfoPanel", "xp.tipSide", "above")
+    f.__w, f.__center = 40, { 20, 8 }
+    p, _, rp = hover()
+    T.eq(p, "BOTTOMLEFT", "kept off the left edge")
+    T.eq(rp, "TOPLEFT")
+    DUI:Set("InfoPanel", "xp.tipSide", "auto")
 end)
 
 T.test("info panel: at the cap, reputation's gradient is its standing's pair", function()
@@ -1081,6 +1215,37 @@ T.test("info panel: the meter can wait for a group, for combat, or both", functi
     T.falsy(P.meterArea:IsShown())
     DUI.SetTestMode(true)
     T.truthy(P.meterArea:IsShown(), "test mode always shows it")
+end)
+
+-- A player's report: inviting or being invited mid-fight, "the game blocked
+-- DaylightUIInfoPanel:SetHeight()" and a dozen more, and the meter then never
+-- slid out. In a group the minimap holds the game's protected pieces, so the
+-- panel around it is protected too: its layout waits for the fight's end.
+T.test("info panel: a group joined mid-fight brings the meter after the fight, nothing blocked", function()
+    local DUI = login()
+    local P = stub.infopanel.Panel
+    DUI:Set("InfoPanel", "meter.inGroup", true)
+    settle()
+    T.falsy(P.meterArea:IsShown(), "solo: away")
+    stub.EnterCombat()
+    stub.secure = true
+    Minimap.__protected = true
+    stub.errors = {}
+    stub.inGroup = true
+    stub.FireEvent("GROUP_ROSTER_UPDATE")
+    stub.RunTimers()
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    -- The fold tab in the same fight waits too.
+    P.arrow:GetScript("OnClick")(P.arrow)
+    stub.RunTimers()
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    P.arrow:GetScript("OnClick")(P.arrow)
+    stub.LeaveCombat()
+    settle()
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    T.truthy(P.meterArea:IsShown(), "in the group, after the fight: there")
+    Minimap.__protected = nil
+    stub.secure = false
 end)
 
 T.test("info panel: the fold tab opens and folds the meter in a fight too", function()
@@ -3974,7 +4139,11 @@ T.test("info panel: warm text, the accent on what a glance needs", function()
     is(Map.location.text, INK.WARN, "contested zone: amber")
     kind = nil
     Map.UpdateLocation()
-    is(Map.location.text, INK.VALUE, "no PvP kind: value")
+    is(Map.location.text, INK.WARN, "no PvP kind: amber like the game's gold, never white")
+    kind = "friendly"
+    Map.UpdateLocation()
+    stub.RunOnUpdate(DaylightUI.Motion.Driver(), 1)
+    is(Map.location.text, INK.GOOD, "a zone change repaints: friendly green")
     -- Each map text takes its own size and color from the options.
     kind = "contested"
     DaylightUI:Set("InfoPanel", "map.location.colorBy", "custom")
@@ -4265,4 +4434,136 @@ T.test("info panel: the XP and reputation bars start still, even after a Yes to 
     T.eq(DUI:Get("UnitFrames", "player.barFx.health.style"), "flow", "the frames do move")
     T.eq(DUI:Get("InfoPanel", "xp.barFx.style"), "none")
     T.eq(DUI:Get("InfoPanel", "rep.barFx.style"), "none")
+end)
+
+-- The game's map position is a new table on every read; the coordinates ticker
+-- asks five times a second. Standing still it now reads only the plain world
+-- position, and the map position again once it moved or once a second.
+local function coordsWorld(w)
+    _G.C_Map = {
+        GetBestMapForUnit = function() return 1429 end,
+        GetPlayerMapPosition = function()
+            w.reads = w.reads + 1
+            return { GetXY = function() return w.x, w.y end }
+        end,
+    }
+    _G.UnitPosition = w.world and function() return w.wx, w.wy, 0, 0 end or nil
+end
+
+T.test("info panel: standing still, the coordinates don't read the map position five times a second", function()
+    login()
+    local w = { reads = 0, x = 0.4523, y = 0.618, wx = -9000.5, wy = 210.25, world = true }
+    coordsWorld(w)
+    local Map = stub.infopanel.Minimap
+    Map.UpdateCoords()
+    T.eq(Map.coords.text:GetText(), "45.2, 61.8")
+    w.reads = 0
+    for _ = 1, 4 do Map.UpdateCoords() end
+    T.eq(w.reads, 0, "standing still: no map position read")
+    stub.Advance(Map.SPOT_CHECK + 0.1)
+    Map.UpdateCoords()
+    T.eq(w.reads, 1, "read again once a second")
+    -- Walking: the world position moves and the map is read at once.
+    w.reads = 0
+    w.wx, w.x = -9010.5, 0.4611
+    Map.UpdateCoords()
+    T.eq(w.reads, 1)
+    T.eq(Map.coords.text:GetText(), "46.1, 61.8", "the new spot shows on the next tick")
+    _G.C_Map, _G.UnitPosition = nil, nil
+end)
+
+T.test("info panel: a world position that stays put while the map moves is no longer trusted", function()
+    login()
+    local w = { reads = 0, x = 0.4523, y = 0.618, wx = 0, wy = 0, world = true }
+    coordsWorld(w)
+    local Map = stub.infopanel.Minimap
+    Map.UpdateCoords()
+    w.x = 0.5
+    stub.Advance(Map.SPOT_CHECK + 0.1)
+    Map.UpdateCoords()
+    T.eq(Map.coords.text:GetText(), "50.0, 61.8", "the once-a-second read catches it")
+    w.x = 0.6
+    Map.UpdateCoords()
+    T.eq(Map.coords.text:GetText(), "60.0, 61.8", "from then on every tick reads the map, as without it")
+    -- No world position at all (an instance, or a client without one): every tick reads.
+    _G.UnitPosition = nil
+    w.reads = 0
+    Map.UpdateCoords(); Map.UpdateCoords()
+    T.eq(w.reads, 2)
+    _G.C_Map = nil
+end)
+
+T.test("info panel: the drawer doesn't lay out again when the map's children change and nothing was taken", function()
+    login()
+    local D = stub.infopanel.Drawer
+    stub.RunTimers()
+    D.Watch()
+    local layouts = 0
+    local layout = D.Layout
+    D.Layout = function(...) layouts = layouts + 1; return layout(...) end
+    -- A map pin, the kind that comes and goes all the time: not a button for the drawer.
+    CreateFrame("Frame", nil, Minimap)
+    D.Watch()
+    T.eq(layouts, 0, "nothing new in the drawer: no layout")
+    local btn = CreateFrame("Button", "LibDBIcon10_Speed", Minimap)
+    btn.icon = btn:CreateTexture(nil, "ARTWORK")
+    D.Watch()
+    T.eq(btn:GetParent(), D.CellOf(btn), "a new addon button is still taken")
+    T.truthy(layouts >= 1, "and laid out")
+    D.Layout = layout
+    DaylightUI:Set("InfoPanel", "map.drawer", false)
+end)
+
+T.test("info panel: a burst of quest log updates counts the banked XP once", function()
+    local log = questLog()
+    login()
+    local XP = stub.infopanel.XP
+    local reads = 0
+    local getInfo = C_QuestLog.GetInfo
+    C_QuestLog.GetInfo = function(i) reads = reads + 1; return getInfo(i) end
+    for _ = 1, 10 do stub.FireEvent("QUEST_LOG_UPDATE") end
+    T.eq(reads, 0, "nothing read while the burst comes in")
+    stub.RunTimers()
+    T.truthy(reads > 0 and reads <= 7, "one walk of the log (shown + quests entries), not ten: " .. reads)
+    log[3].done = true
+    stub.FireEvent("QUEST_LOG_UPDATE")
+    stub.RunTimers()
+    T.eq(XP.bankedXP, 1300, "still follows the log")
+    _G.C_QuestLog, _G.GetQuestLogRewardXP = nil, nil
+end)
+
+T.test("info panel: the minimap's wait to show after a loading screen keeps one look queued, never a new function", function()
+    login()
+    stub.RunTimers()
+    local Map = stub.infopanel.Minimap
+    local queue, looks = {}, {}
+    C_Timer.After = function(d, fn)
+        queue[#queue + 1] = { at = GetTime() + (d or 0), fn = fn }
+        if d == Map.REDRAW_LOOK then looks[#looks + 1] = fn end
+    end
+    local function frames(n)
+        for _ = 1, n do
+            stub.Advance(1 / 60)
+            local due = queue
+            queue = {}
+            for _, t in ipairs(due) do
+                if t.at <= GetTime() then t.fn() else queue[#queue + 1] = t end
+            end
+        end
+    end
+    local P = stub.infopanel.Panel
+    P.holder:SetAlpha(0)
+    Minimap.__picture, Minimap.__zoomCalls = "empty", 0
+    stub.FireEvent("LOADING_SCREEN_DISABLED")
+    frames(30)
+    stub.FireEvent("LOADING_SCREEN_DISABLED")   -- a second loading screen while it waits
+    frames(30)
+    T.truthy(#looks > 5, "it kept looking: " .. #looks)
+    for i = 2, #looks do T.eq(looks[i], looks[1], "the same function each look") end
+    P.holder:SetAlpha(1)
+    frames(60)
+    T.eq(Minimap.__picture, "filled")
+    T.eq(Minimap.__zoomCalls, 4, "drawn once (and once again), not once per loading screen")
+    stub.ResetTimers()
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)

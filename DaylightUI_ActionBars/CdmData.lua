@@ -1284,7 +1284,7 @@ end
 
 -- Look keys: a { min, max } range, a list of values, or true for a toggle.
 Data.LOOK_FIELDS = {
-    size = { 16, 64 }, width = { 60, 400 }, height = { 10, 40 },
+    size = { 16, 64 }, width = { 60, 600 }, height = { 10, 40 },
     color = { "class", "gradient", "spell", "customGradient" }, barStops = { stops = true },
     icon = true, text = { 8, 16 }, time = true,
     back = { "dark", "solid", "gradient" }, backColor = { color = true, alpha = true }, backGradient = { gradient = true },
@@ -1522,7 +1522,7 @@ function Data.SetSpellValue(set, id, key, value)
     elseif spec.sound then
         if not DUI.Sound.IsAlert(value) then return false end
     elseif spec.glow then
-        if value ~= "ring" and not DUI.Motion.GLOW_STYLES[value] then return false end
+        if value ~= "ring" and not DUI.Widgets.SIGNALS[value] and not DUI.Motion.GLOW_STYLES[value] then return false end
     elseif spec.barFx then
         if value ~= "group" and value ~= "none" and not DUI.BarFx.STYLES[value] then return false end
     else

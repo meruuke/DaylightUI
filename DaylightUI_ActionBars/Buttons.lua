@@ -534,21 +534,30 @@ function Buttons.QueueAll() queuedAll = true; later() end
 -- each would waste the frame. Only visible buttons are painted: bars 5-8 start hidden, and a bar
 -- shown only in or out of combat is hidden the rest of the time. A skipped button is
 -- marked and painted in full when it shows.
-local wanted, wantedPending = {}, false
+-- Two tables take turns, so a flush makes none: the one being painted from, and
+-- the one a painter's own request lands in meanwhile.
+local wanted, spare, wantedPending = {}, {}, false
+local paintBatch = 0
 local function flushWanted()
     wantedPending = false
     local names = wanted
-    wanted = {}
+    wipe(spare)
+    wanted, spare = spare, names
     if not next(names) then return end
+    paintBatch = paintBatch + 1
+    local Ping = ns.Ping
+    if Ping then Ping.BeginPaint(paintBatch) end
     for _, btn in ipairs(list) do
         if btn:IsVisible() then Buttons.Paint(btn, names) else btn.paintStale = true end
     end
+    if Ping then Ping.EndPaint() end
 end
+local function flushSafe() DUI.SafeCall(flushWanted) end
 function Buttons.QueuePaint(names)
     for n in pairs(names) do wanted[n] = true end
     if wantedPending then return end
     wantedPending = true
-    C_Timer.After(0, function() DUI.SafeCall(flushWanted) end)
+    C_Timer.After(0, flushSafe)
 end
 
 local function only(...)
@@ -620,7 +629,13 @@ Buttons.EVENTS = {
     -- Something on the cursor: show the empty slots so it can be dropped.
     CURSOR_CHANGED = function() ns.Skin.SetDragging(type((GetCursorInfo())) ~= "nil") end,
     PLAYER_ENTERING_WORLD = function() Buttons.WatchRange(); Buttons.QueueAll() end,
-    UPDATE_SHAPESHIFT_FORM = "all", UPDATE_BONUS_ACTIONBAR = "all",
+    -- Comes far more often than the form changes (a paladin's aura, a hunter's
+    -- aspect), and each one repainted every button: only a real change does.
+    -- Bar 1's own page change repaints its buttons through their "action" attribute.
+    UPDATE_SHAPESHIFT_FORM = function()
+        if not ns.Paging or ns.Paging.FormMoved("buttons") then Buttons.QueueAll() end
+    end,
+    UPDATE_BONUS_ACTIONBAR = "all",
     ACTIONBAR_PAGE_CHANGED = "all", UPDATE_VEHICLE_ACTIONBAR = "all", UPDATE_OVERRIDE_ACTIONBAR = "all",
 }
 

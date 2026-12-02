@@ -145,6 +145,7 @@ local reversed = setmetatable({}, weak)    -- item -> true while its swipe is ke
 local swipeHooked = setmetatable({}, weak) -- cooldown frame -> true
 local cdState = setmetatable({}, weak)     -- item -> true on cooldown, false ready (last known)
 local cdFresh = setmetatable({}, weak)     -- item -> true when cdState was read this time (not secret)
+local readyKept = setmetatable({}, weak)   -- item -> the spell its last cooldown read said plainly was ready
 local greyHooked = setmetatable({}, weak)  -- icon texture -> true
 local greyed = setmetatable({}, weak)      -- item -> true while the gray is Daylight UI's
 local greyAs = setmetatable({}, weak)      -- icon texture -> the gray last set on it
@@ -180,13 +181,13 @@ function Fx.GameMouse(item)
 end
 
 -- Glow -----------------------------------------------------------------
--- The game's own proc glow (the looping spell alert ring every player knows) on a
--- Daylight UI frame, recolored to the option's color or the accent (a gradient accent
--- runs across it). Three hand-made glows were tried first and read as a border, a
--- blob and a slab; it has to glow and move. The game's alert manager is never
--- touched. It fades in fast (fight info never waits) and out gently. With motion
--- off the fades snap, but the ring itself always turns: a stopped flipbook shows
--- its whole sheet.
+-- Every glow sits on a frame of its own over the item. The default, Ring, is the
+-- game's own proc glow (the looping spell alert every player knows), recolored to
+-- the option's color or the accent. The shapes (W.SIGNALS) and the lights are
+-- picks on top of it, drawn by the shared glow pieces (DUI.Widgets.GlowAround).
+-- The game's alert manager is never touched. A glow fades in fast (fight info
+-- never waits) and out gently. With motion off the fades snap and the shapes
+-- stand still, but the ring keeps turning: a stopped flipbook shows its whole sheet.
 
 local Motion = DUI.Motion
 
@@ -196,7 +197,6 @@ Fx.GLOW_ATLAS = "UI-HUD-ActionBar-Proc-Loop-Flipbook"
 Fx.GLOW_ROWS, Fx.GLOW_COLUMNS, Fx.GLOW_FRAMES = 6, 5, 30
 Fx.GLOW_LOOP = 1          -- seconds per turn
 Fx.GLOW_PAD = 0.2         -- how far it reaches past each edge, as a share of the item's short side
-
 Fx.GLOW_MID = 0.4         -- the share of the ring's width that is straight edge, stretched along a bar
 
 -- The ring is square art, so stretched over a bar its corners smear into a blob.
@@ -210,6 +210,7 @@ local function glowOf(item)
     if g then return g end
     g = CreateFrame("Frame", nil, item)
     g:SetFrameLevel(item:GetFrameLevel() + 6)
+    g:SetAllPoints(item)
     g.a = 0
     local ag = g:CreateAnimationGroup()
     ag:SetLooping("REPEAT")
@@ -231,6 +232,7 @@ local function glowOf(item)
         fb:SetFlipBookFrames(Fx.GLOW_FRAMES)
         fb:SetFlipBookFrameWidth(0)
         fb:SetFlipBookFrameHeight(0)
+        clip:Hide()
         g.parts[key] = { clip = clip, holder = holder, tex = t }
     end
     g.tex = g.parts.mid.tex
@@ -241,8 +243,9 @@ local function glowOf(item)
     return g
 end
 
--- Around the item, reaching past each edge by the same amount (bars too).
-local function sizeGlow(g, item)
+-- The ring round the item, reaching past each edge by the same amount (bars too).
+-- The shapes and lights place themselves by the item, so this size is the ring's.
+local function sizeRing(g, item)
     local w, h = item:GetWidth(), item:GetHeight()
     if type(w) ~= "number" or w <= 0 then w = 36 end
     if type(h) ~= "number" or h <= 0 then h = w end
@@ -261,8 +264,6 @@ local function sizeGlow(g, item)
     if not g.wide then
         P.mid.clip:SetAllPoints(g)
         P.mid.holder:SetAllPoints(g)
-        P.left.clip:Hide()
-        P.right.clip:Hide()
         return
     end
     local half = gh / 2
@@ -278,14 +279,11 @@ local function sizeGlow(g, item)
     P.mid.clip:SetPoint("BOTTOMRIGHT", g, "BOTTOMRIGHT", -half, 0)
     P.mid.holder:SetPoint("CENTER", g, "CENTER")
     P.mid.holder:SetSize((gw - gh) / Fx.GLOW_MID, gh)
-    P.left.clip:Show()
-    P.right.clip:Show()
 end
 
--- c = {r,g,b}, or nil for the accent (a gradient accent runs across the ring:
--- on a bar the left end takes one color, the right end the other).
--- c = {r,g,b}, a picked pair {lo,hi}, or nil for the accent.
-local function paintGlow(g, c)
+-- c = {r,g,b}, a picked pair {lo,hi}, or nil for the accent (a gradient accent
+-- runs across the ring: on a bar the left end takes one color, the right the other).
+local function paintRing(g, c)
     local P = g.parts
     if type(c) == "table" and not c.lo then
         for _, key in ipairs(PIECES) do P[key].tex:SetVertexColor(c[1], c[2], c[3], 1) end
@@ -294,15 +292,25 @@ local function paintGlow(g, c)
     local lo, hi
     if type(c) == "table" then lo, hi = c.lo, c.hi else lo, hi = DUI.Style.AccentPair() end
     if lo and CreateColor then
-        local L, H = CreateColor(lo[1], lo[2], lo[3], 1), CreateColor(hi[1], hi[2], hi[3], 1)
+        local Style = DUI.Style
         for _, key in ipairs(PIECES) do P[key].tex:SetVertexColor(1, 1, 1, 1) end
         if g.wide then
-            P.left.tex:SetGradient("HORIZONTAL", L, L)
-            P.right.tex:SetGradient("HORIZONTAL", H, H)
+            Style.Gradient(P.left.tex, "HORIZONTAL", lo[1], lo[2], lo[3], 1, lo[1], lo[2], lo[3], 1)
+            Style.Gradient(P.right.tex, "HORIZONTAL", hi[1], hi[2], hi[3], 1, hi[1], hi[2], hi[3], 1)
         end
-        P.mid.tex:SetGradient("HORIZONTAL", L, H)
+        Style.Gradient(P.mid.tex, "HORIZONTAL", lo[1], lo[2], lo[3], 1, hi[1], hi[2], hi[3], 1)
     else
         for _, key in ipairs(PIECES) do P[key].tex:SetVertexColor(DUI.Style.Accent()) end
+    end
+end
+
+-- Shows the ring's pieces (and turns it) or puts them away for another style.
+local function showRing(g, on)
+    for _, key in ipairs(PIECES) do g.parts[key].clip:SetShown(on and (key == "mid" or g.wide)) end
+    if on then
+        if not g.anim:IsPlaying() then g.anim:Play() end
+    else
+        g.anim:Stop()
     end
 end
 
@@ -330,22 +338,20 @@ local function fade(_, dt)
         if g.a == goal then
             glowing[item] = nil
             if goal == 0 then
-                g.anim:Stop()
+                DUI.Widgets.GlowAround(g, false)
+                showRing(g, false)
                 g:Hide()
             end
         else
             any = true
         end
-        -- Resized while lit (an icon's own size, the editor), so follow it.
-        if goal == 1 and (item:GetWidth() ~= g.w or item:GetHeight() ~= g.h) then
+        -- A ring resized while lit (an icon's own size, the editor) follows it.
+        local as = litAs[item]
+        if goal == 1 and as and as.style == "ring" and (item:GetWidth() ~= g.w or item:GetHeight() ~= g.h) then
             local wasWide = g.wide
-            sizeGlow(g, item)
-            local as = litAs[item]
-            -- The lights keep the ring's pieces away (sizeGlow shows them for a ring).
-            if as and as.style ~= "ring" then
-                for _, key in ipairs(PIECES) do g.parts[key].clip:Hide() end
-            end
-            if g.wide ~= wasWide and as then paintGlow(g, as.accent == nil and as or nil) end
+            sizeRing(g, item)
+            showRing(g, true)
+            if g.wide ~= wasWide then paintRing(g, as.accent == nil and as or nil) end
         end
     end
     if not any then driver:SetScript("OnUpdate", nil) end
@@ -354,15 +360,17 @@ end
 local accentGen = 0          -- bumped on a style change, since the accent may differ
 DUI.On("StyleChanged", function() accentGen = accentGen + 1 end)
 
--- A spell's glow style: "ring" (the game's proc ring) or one of the animated
--- lights (Motion.GLOW_STYLES), which run round the item's edge. Motion off, a
--- glow with no spell behind it (an action button's) or a plugin's style that
--- isn't loaded keep the ring.
+-- A spell's glow style: "ring" (the game's proc ring), one of the shapes
+-- (DUI.Widgets.SIGNALS: brackets, ticks, ripple, band, chase, dashes), or one of
+-- the animated lights (Motion.GLOW_STYLES). Shapes rest standing still with motion
+-- off; a light then, or a plugin's style that isn't loaded, falls back to the ring.
 function Fx.GlowStyle(button)
     local s = Fx.Get(button, "glowStyle")
+    if s == "ring" or DUI.Widgets.SIGNALS[s] then return s end
     if not (DUI.Motion.GLOW_STYLES[s] and DUI.Motion.On()) then return "ring" end
     return s
 end
+
 -- A glow's color pick ("glow", "readyGlow"...): "accent", "solid" or "gradient".
 -- Unset, a color saved before the pick existed keeps reading as Solid.
 function Fx.GlowMode(button, glow)
@@ -393,19 +401,25 @@ end
 -- big icon or a tall bar gets a glow to match.
 Fx.GLOW_SCALE = { size = 0.7, thick = 0.08 }
 
--- Lays the picked style on a lit glow: the ring's pieces, or the lights.
+-- Lays the picked style on a lit glow: the game's ring, a shape, or a light.
 local function styleGlow(g, item, c, style)
-    local ring = style == "ring"
-    for _, key in ipairs(PIECES) do g.parts[key].clip:SetShown(ring and (key == "mid" or g.wide)) end
-    if ring then
+    if style == "ring" then
         DUI.Widgets.GlowAround(g, false)
-        if not g.anim:IsPlaying() then g.anim:Play() end
+        sizeRing(g, item)
+        paintRing(g, type(c) == "table" and c or nil)
+        showRing(g, true)
         return
     end
-    g.anim:Stop()
+    showRing(g, false)
     local lo, hi
     if type(c) == "table" then
         if c.lo then lo, hi = c.lo, c.hi else lo = c end
+    end
+    if DUI.Widgets.SIGNALS[style] then
+        DUI.Widgets.GlowAround(g, true, {
+            style = style, frame = item, parent = g, layer = "OVERLAY", sub = 7, lo = lo, hi = hi,
+        })
+        return
     end
     DUI.Widgets.GlowAround(g, true, {
         style = style, frame = item, inset = 0, thick = DUI.Pixel.Px(item, 2), scale = Fx.GLOW_SCALE,
@@ -428,16 +442,18 @@ local function samePaint(was, c)
     return was.lo == nil and was.accent == nil and sameRGB(was, c)
 end
 
-local function lightGlow(item, c)
+local function lightGlow(item, c, button)
     local was = litAs[item]
-    local style = Fx.GlowStyle(opts[item])
-    if lit[item] and was and was.style == style and samePaint(was, c) then return end
+    local style = Fx.GlowStyle(button or opts[item])
+    local still = not Motion.On()
+    if lit[item] and was and was.style == style and was.still == still and samePaint(was, c) then return end
     local g = glowOf(item)
-    sizeGlow(g, item)
-    paintGlow(g, type(c) == "table" and c or nil)
+    -- Lit again after going out: the shape arrives afresh.
+    if not lit[item] or (was and was.still ~= still) then DUI.Widgets.GlowAround(g, false) end
     if not g:IsShown() then g:Show() end
     styleGlow(g, item, c, style)
     litAs[item] = paintedAs(c, style)
+    litAs[item].still = still
     lit[item] = true
     glowing[item] = true
     driver:SetScript("OnUpdate", fade)
@@ -451,7 +467,7 @@ local function showGlow(item, on, button)
         driver:SetScript("OnUpdate", fade)
         return
     end
-    lightGlow(item, Fx.GlowPaint(button or opts[item], on))
+    lightGlow(item, Fx.GlowPaint(button or opts[item], on), button)
 end
 
 -- The same glow on anything else (an action button's queued spell, Skin.lua).
@@ -485,8 +501,9 @@ function Fx.PreviewGlow(frame, style, button)
             inset = 0, thick = DUI.Pixel.Px(frame, 2), scale = Fx.GLOW_SCALE, lo = lo, hi = hi,
         })
     else
+        -- The ring and the shapes.
         DUI.Widgets.GlowAround(host, false)
-        Fx.SetGlow(frame, true, c)
+        lightGlow(frame, c, { glowStyle = DUI.Widgets.SIGNALS[style] and style or "ring" })
     end
     local token = {}
     host.previewToken = token
@@ -632,8 +649,8 @@ function Fx.Sweep(item)
         t:ClearAllPoints()
         t:SetPoint("CENTER", p.band, "CENTER", (i == 1 and -cx or cx), (i == 1 and -cy or cy))
         if CreateColor then
-            local clear, full = CreateColor(r, g, b, 0), CreateColor(r, g, b, 1)
-            t:SetGradient("HORIZONTAL", i == 1 and clear or full, i == 1 and full or clear)
+            local a1 = i == 1 and 0 or 1
+            DUI.Style.Gradient(t, "HORIZONTAL", r, g, b, a1, r, g, b, 1 - a1)
         end
     end
     p.band:SetHeight(h * 2)
@@ -785,7 +802,11 @@ end
 -- Plugins hear the moments too (DaylightUI.API: CooldownReady, CooldownStarted,
 -- CooldownUsable, CooldownProc, CooldownBuffUp, CooldownBuffDown), by spell and
 -- the piece's key. id = the piece's key when the caller knows it better than the item.
+-- Each of these moments is also what the layout's Visible pick "Only when something
+-- changes" waits for: a cooldown starting or ending, a spell turning usable, a proc,
+-- a tracked buff gained or lost brings the layout back for a moment.
 local function tell(event, item, id, on)
+    if ns.CdmRows then DUI.Fade.Wake(ns.CdmRows.FADE) end
     local R = DUI.APIReport
     if not R.Wants(event) then return end
     local key = id
@@ -990,14 +1011,15 @@ end
 -- as having one), so its slot is asked whether it still returns a duration, which
 -- is never secret. In a fight the item's totem data is a secret table: no telling.
 local totemCheck = false
+local function totemLook()
+    totemCheck = false
+    Fx.Soon(false)
+end
 local function watchTotems()
     -- No event marks a totem running out, so look again while one stands.
     if totemCheck then return end
     totemCheck = true
-    C_Timer.After(Fx.TOTEM_CHECK, function()
-        totemCheck = false
-        Fx.Soon(false)
-    end)
+    C_Timer.After(Fx.TOTEM_CHECK, totemLook)
 end
 
 local function totemUp(item)
@@ -1102,28 +1124,26 @@ end
 -- Overpower on Forever: a dodge by your target opens a 5 s window, kept as a
 -- hidden buff on you that can't be read in a fight. The game only answers
 -- "usable" in Battle Stance, so outside it Overpower never lit up for a warrior
--- who'd swap stances to use it. Outside Battle Stance, the target's dodge
--- (UNIT_COMBAT's action stays plain) opens the window here. It can't tell whose
--- attack was dodged, so in Battle Stance the game's own answer stands.
+-- who'd swap stances to use it. Outside Battle Stance, the target's dodge of
+-- your own attack (DUI.Dodges: in a group the target dodges everyone's) opens
+-- the window here. In Battle Stance the game's own answer stands.
 Fx.OVERPOWER = { [7384] = true, [7887] = true, [11584] = true, [11585] = true }
 Fx.OVERPOWER_WINDOW = 5
 local dodgedAt = nil
 
 local function overpowerOpen(sid)
-    return Fx.OVERPOWER[sid] == true and dodgedAt ~= nil and formNow ~= "Battle"
+    if Fx.OVERPOWER[sid] ~= true then return false end
+    -- Listening starts once a piece shows Overpower: only warriors pay for it.
+    DUI.Dodges.Watch()
+    return dodgedAt ~= nil and formNow ~= "Battle"
         and GetTime() - dodgedAt < Fx.OVERPOWER_WINDOW
 end
 
-local dodges = CreateFrame("Frame")
-dodges:RegisterUnitEvent("UNIT_COMBAT", "target")
-dodges:RegisterEvent("PLAYER_TARGET_CHANGED")
-dodges:SetScript("OnEvent", function(_, event, _, action)
-    if event == "PLAYER_TARGET_CHANGED" then
-        if dodgedAt then dodgedAt = nil; Fx.Soon(false) end
-        return
-    end
-    if secret(action) or action ~= "DODGE" then return end
-    dodgedAt = GetTime()
+DUI.RegisterEvent("PLAYER_TARGET_CHANGED", function()
+    if dodgedAt then dodgedAt = nil; Fx.Soon(false) end
+end)
+DUI.On("TargetDodgedYou", function(now)
+    dodgedAt = now
     Fx.Soon(false)
     -- Nothing else says when the window ends.
     C_Timer.After(Fx.OVERPOWER_WINDOW + 0.05, function() Fx.Soon(false) end)
@@ -1161,13 +1181,21 @@ local function readUsable(item)
     short[item] = (not can and noPower == true) or nil
 end
 
-local function updateState(item)
+-- usableOnly = asked by a usable change (power, the target's health), which fires
+-- many times a second in a fight and with every regen tick out of one. A spell last
+-- read plainly as ready can only go on cooldown with a cooldown event, so its
+-- cooldown and charges aren't read again for it. Anything else is read in full.
+local function updateState(item, usableOnly)
     readAlert(item)
     readUsable(item)
+    local kept = readyKept[item]
+    if usableOnly and kept ~= nil and kept == Fx.SpellOf(item) then return end
     local on
     if buffOnly[item] then cdState[item] = nil else on = Fx.OnCooldown(item) end
     cdFresh[item] = on ~= nil
     if on ~= nil then cdState[item] = on end
+    -- An element piece's slot can change with no cooldown event; it's always read.
+    readyKept[item] = (on == false and not item.totem) and Fx.SpellOf(item) or nil
     -- A wand shot puts every spell on a fake cooldown (Ping.Shot).
     if on == true and (GetTime() >= ns.Ping.lockUntil or castSinceShot(item)) then realCool[item] = true end
 end
@@ -1388,12 +1416,14 @@ Fx.StanceShown = function(item)
     return t ~= nil and t.__on == true
 end
 
+-- read: true reads everything again, "usable" only what a usable change can move
+-- (updateState), false nothing.
 local function refresh(item, read)
     if not opts[item] then return end
     applyStance(item)
     if read then
         local was = cdState[item]
-        updateState(item)
+        updateState(item, read == "usable")
         if cdFresh[item] then moment(item, was, cdState[item]) end
         usableMoment(item)
     end
@@ -1473,6 +1503,8 @@ function Fx.Apply(item, button, kind, isOwn, onlyBuff)
         done:HookScript("OnCooldownDone", function()
             if not opts[item] or buffOnly[item] then return end
             local was = cdState[item]
+            -- Set here without a full read, so the next usable change reads it all.
+            readyKept[item] = nil
             -- On the game's icons the frame also counts a buff's time.
             local still = Fx.OnCooldown(item, true) == true
             -- Blind under a wand shot, there's no later read to restore it.
@@ -1548,6 +1580,7 @@ function Fx.Clear(item)
     end
     if mouseOff[item] then mouseOff[item] = nil; Fx.GameMouse(item) end
     cdState[item], away[item], usable[item], castable[item], down[item] = nil, nil, nil, nil, nil
+    readyKept[item] = nil
     short[item] = nil
     buffOnly[item] = nil
     wasUsable[item], realCool[item], armed[item], castAt[item] = nil, nil, nil, nil
@@ -1560,6 +1593,18 @@ end
 function Fx.UpdateAll()
     for item in pairs(opts) do Fx.Refresh(item) end
 end
+
+-- Only whether spells are castable moved (updateState).
+function Fx.UpdateUsable()
+    for item in pairs(opts) do refresh(item, "usable") end
+end
+
+-- Entering a fight or a restriction can turn the cooldown reads secret, which turns
+-- the ready glow off (Fx.OnCooldown answers nil), so the next usable change reads
+-- every spell in full again, as it did before.
+local function forgetReady() for item in pairs(readyKept) do readyKept[item] = nil end end
+DUI.RegisterEvent("PLAYER_REGEN_DISABLED", forgetReady)
+DUI.RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED", forgetReady)
 
 -- Your own cast (plain in every fight) when the client hides the cooldown, so its
 -- start can't be seen; the cooldown frame's end then means ready. A game icon with
@@ -1589,27 +1634,34 @@ end)
 -- cooldown and charge events, so the held items (and Daylight UI's own icons) are
 -- redone once, not per event. For a proc, the game shows its alert in its own handler for the same
 -- event, so this reads it a frame later anyway.
-local wantFx, wantOwn, queued = false, false, false
+local wantFx, wantUsable, wantOwn, queued = false, false, false, false
 local function flush()
     queued = false
-    local fx, own = wantFx, wantOwn
-    wantFx, wantOwn = false, false
-    if fx then DUI.SafeCall(Fx.UpdateAll) end
+    local fx, onlyUsable, own = wantFx, wantUsable, wantOwn
+    wantFx, wantUsable, wantOwn = false, false, false
+    if fx then DUI.SafeCall(Fx.UpdateAll) elseif onlyUsable then DUI.SafeCall(Fx.UpdateUsable) end
     if own and ns.CdmOwn then DUI.SafeCall(ns.CdmOwn.UpdateAll) end
 end
-function Fx.Soon(own)
-    wantFx = true
-    if own then wantOwn = true end
+local function queue()
     if queued then return end
     queued = true
     C_Timer.After(0, flush)
 end
+function Fx.Soon(own)
+    wantFx = true
+    if own then wantOwn = true end
+    queue()
+end
 local function procSoon() Fx.Soon(false) end
 local function cooldownSoon() Fx.Soon(true) end
+local function usableSoon()
+    wantUsable = true
+    queue()
+end
 DUI.RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", procSoon)
 DUI.RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", procSoon)
 -- A spell turning castable or not (a block for Revenge, rage, the target's health).
-DUI.RegisterEvent("SPELL_UPDATE_USABLE", procSoon)
+DUI.RegisterEvent("SPELL_UPDATE_USABLE", usableSoon)
 DUI.RegisterEvent("PLAYER_MOUNT_DISPLAY_CHANGED", procSoon)
 
 DUI.RegisterEvent("SPELL_UPDATE_COOLDOWN", cooldownSoon)

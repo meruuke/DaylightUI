@@ -372,6 +372,25 @@ T.test("lfg: hovering a group shows the whole party", function()
     T.truthy(row.sub:GetText():find("Relaxed", 1, true), "on the row too, at a glance")
 end)
 
+-- The server hands a player listed alone a party role of damage whatever they listed as
+-- (seen in game: a druid listed only as healer). The game's own tooltip shows the roles
+-- they listed for a solo player and never that party role.
+T.test("lfg: a player listed alone shows only the roles they listed", function()
+    local ns = load({ results = { { id = 50, activityIDs = { 798 }, age = 60, comment = "",
+        members = { { name = "Zilda Bear", classFilename = "DRUID", level = 57, assignedRole = "DAMAGER",
+            lfgRoles = { tank = false, healer = true, dps = false } } } } } })
+    open(ns)
+    tab(ns, "find")
+    local tip = recordTips()
+    local row = rows(ns.Browse.page.stack, "group")[1]
+    row:GetScript("OnEnter")(row)
+    local text = table.concat(tip.lines, "\n")
+    local W = DaylightUI.Widgets
+    T.truthy(text:find("Zilda Bear", 1, true), text)
+    T.truthy(text:find(W.RoleText("HEALER"), 1, true), "the role they listed: " .. text)
+    T.falsy(text:find(W.RoleText("DAMAGER"), 1, true), "no damage icon they never listed: " .. text)
+end)
+
 T.test("lfg: the leader's zone shows on the row, the tooltip and the card", function()
     local ns = load()
     open(ns)
@@ -782,6 +801,21 @@ T.test("lfg: List yourself sorts activities by level or A to Z, and keeps the pi
     frame(5)
     T.eq(DaylightUI:Get("GroupFinder", "activitySort"), "level", "a second click flips back")
     T.eq(L.page.sort.text:GetText(), "Sort: Level")
+end)
+
+T.test("lfg: the playstyle picked last is there again after a reload", function()
+    local ns = load()
+    open(ns)
+    tab(ns, "list")
+    local L = ns.Listing
+    L.page.styleChips[3]:GetScript("OnClick")(L.page.styleChips[3])
+    T.eq(DaylightUI:Get("GroupFinder", "playstyle"), 3, "saved")
+    L.style = nil   -- a reload: the page starts from the saved pick
+    tab(ns, "find")
+    tab(ns, "list")
+    T.eq(L.style, 3, "Competitive again")
+    T.truthy(L.page.styleChips[3].active, "its button lit")
+    T.falsy(L.page.styleChips[1].active)
 end)
 
 T.test("lfg: listed, the page offers Update and Unlist", function()
@@ -1431,6 +1465,55 @@ T.test("lfg: a raid too big to name shows how many of each class are in", functi
     for k, v in pairs(lines) do all[#all + 1] = tostring(k) .. "=" .. tostring(v) end
     all = table.concat(all, "\n")
     T.truthy(all:find("Mage", 1, true) and all:find("Paladin", 1, true), "the card has the classes: " .. all)
+end)
+
+-- Seen in game: a group listed for Blackrock Depths and both Spires (ten players at
+-- most) showed no roles on its row, though its tooltip had them.
+T.test("lfg: a small group listed with a ten-player activity still shows its role badges", function()
+    local res = { { id = 41, activityIDs = { 801, 800 }, age = 60, comment = "", members = {
+        { name = "Kib Zero", classFilename = "PALADIN", level = 60, assignedRole = "DAMAGER", areaName = "Searing Gorge" },
+        { name = "Thunder Quod", classFilename = "SHAMAN", level = 52, assignedRole = "DAMAGER" },
+        { name = "Zalan Fogcaller", classFilename = "ROGUE", level = 55, assignedRole = "DAMAGER" } } } }
+    local ns = load({ results = res, level = 60 })
+    open(ns)
+    tab(ns, "find")
+    local row = rows(ns.Browse.page.stack, "group")[1]
+    T.truthy(row, "the group is listed")
+    local filled, open = 0, 0
+    for _, b in ipairs(row.badges) do
+        if b:IsShown() then if b.art:GetAlpha() < 1 then open = open + 1 else filled = filled + 1 end end
+    end
+    T.eq(filled, 3, "three damage in")
+    T.eq(open, 2, "a tank and a healer still wanted")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+local function plainText(s)
+    return (s or ""):gsub("|T.-|t", "#"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+end
+
+T.test("lfg: a group too big for five badges shows each role's count on its row", function()
+    local res = bigGroup(7, 801)
+    res[1].remaining = { TANK = 1, HEALER = 1, DAMAGER = 1 }
+    local ns = load({ results = res, level = 60 })
+    open(ns)
+    tab(ns, "find")
+    local row = rows(ns.Browse.page.stack, "group")[1]
+    T.truthy(row, "the group is listed")
+    for _, b in ipairs(row.badges) do T.falsy(b:IsShown(), "ten places don't fit five badges") end
+    local text = plainText(row.value:GetText())
+    T.truthy(text:find("# 1/2", 1, true), "one tank of two: " .. text)
+    T.truthy(text:find("# 5/6", 1, true), "five damage of six: " .. text)
+    T.truthy(row.value:IsShown(), "the counts show")
+    -- Nothing still wanted: only what the group has.
+    res = bigGroup(9, 801)
+    ns = load({ results = res, level = 60 })
+    open(ns)
+    tab(ns, "find")
+    row = rows(ns.Browse.page.stack, "group")[1]
+    text = plainText(row.value:GetText())
+    T.truthy(text:find("# 7", 1, true) and not text:find("/", 1, true), "seven damage, no wanted count: " .. text)
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
 
 T.test("lfg: a full ten-player group with a long note still names everyone on the card", function()

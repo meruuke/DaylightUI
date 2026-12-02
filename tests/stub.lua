@@ -312,8 +312,8 @@ end
 -- A parent's children in creation order. Scanning all ~30000 widgets per call
 -- used to be a big part of the sweeps' time.
 local function byAge(a, b) return frameIndex[a] < frameIndex[b] end
-function stub.Children(parent, keep)
-    local out = {}
+function stub.Children(parent, keep, into)
+    local out = into or {}
     for w in pairs(kids[parent] or {}) do
         local i = frameIndex[w]
         if i and frames[i] == w and w.__parent == parent and (keep == nil or keep(w)) then out[#out + 1] = w end
@@ -338,10 +338,23 @@ end
 local REGIONS = { Texture = true, FontString = true, MaskTexture = true, Line = true }
 local function isRegion(w) return REGIONS[w.__type] == true end
 local function isFrame(w) return not REGIONS[w.__type] end
-function Widget:GetNumRegions() return select("#", Widget.GetRegions(self)) end
-function Widget:GetRegions() return unpack(stub.Children(self, isRegion)) end
-function Widget:GetChildren() return unpack(stub.Children(self, isFrame)) end
-function Widget:GetNumChildren() return select("#", self:GetChildren()) end
+-- The game hands these back as plain values, with no table behind them, so the
+-- fake game fills one scratch list and unpacks it at once: tests that count
+-- garbage see only Daylight UI's.
+local scratchKids = {}
+local function unpackKids(parent, keep)
+    for i = #scratchKids, 1, -1 do scratchKids[i] = nil end
+    local list = stub.Children(parent, keep, scratchKids)
+    return unpack(list, 1, #list)
+end
+local function countKids(parent, keep)
+    for i = #scratchKids, 1, -1 do scratchKids[i] = nil end
+    return #stub.Children(parent, keep, scratchKids)
+end
+function Widget:GetNumRegions() return countKids(self, isRegion) end
+function Widget:GetRegions() return unpackKids(self, isRegion) end
+function Widget:GetChildren() return unpackKids(self, isFrame) end
+function Widget:GetNumChildren() return countKids(self, isFrame) end
 
 function Widget:GetObjectType() return self.__type end
 function Widget:IsObjectType(t) return self.__type == t or (t == "Button" and self.__type == "CheckButton") end
@@ -530,11 +543,42 @@ local function checkEvent(e)
     error("Attempt to register unknown event \"" .. tostring(e) .. "\"", 3)
 end
 function Widget:RegisterEvent(e) checkEvent(e); self.__events[e] = true; listen(self, e) end
+-- stub.UnitEventsKeepPlayer(): a guess about the client, not seen in game, off
+-- unless a test turns it on (until the next stub.Reset). A unit event registered
+-- for a party or raid token keeps following the player who held that token
+-- when it was registered, so after a roster shuffle a frame still on "raid5"
+-- hears the player who moved up to "raid4" and not the one who moved onto
+-- "raid5". A battleground report fit it: incoming heals went missing on raid
+-- tiles as people left, and a sort change (every tile gets a new token, so
+-- registers again) brought them back. Other tokens (target, focus, player)
+-- follow whoever they name, as the target frame, never registered again,
+-- shows. keepPlayers notes who held each group token at registration.
+local KEPT_TOKENS = { "^raid%d", "^party%d", "^raidpet%d", "^partypet%d" }
+local function keepPlayers(w, e, ...)
+    local kept = rawget(w, "__unitWho")
+    if not kept then kept = {}; w.__unitWho = kept end
+    local who = {}
+    for i = 1, select("#", ...) do
+        local u = select(i, ...)
+        if type(u) == "string" then
+            for _, p in ipairs(KEPT_TOKENS) do
+                if u:find(p) then who[i] = stub.units[u]; break end
+            end
+        end
+    end
+    kept[e] = who
+end
+function stub.UnitEventsKeepPlayer()
+    stub.unitEventsKeepPlayer = true
+    stub.onReset = stub.onReset or {}
+    stub.onReset[#stub.onReset + 1] = function() stub.unitEventsKeepPlayer = nil end
+end
 function Widget:RegisterUnitEvent(e, ...)
     checkEvent(e)
     self.__events[e] = true
     listen(self, e)
     self.__unitEvents[e] = { ... }
+    if stub.unitEventsKeepPlayer then keepPlayers(self, e, ...) end
 end
 function Widget:UnregisterEvent(e) self.__events[e] = nil; self.__unitEvents[e] = nil end
 function Widget:UnregisterAllEvents() self.__events = {}; self.__unitEvents = {} end
@@ -664,6 +708,10 @@ function Widget:SetAllPoints(rel)
     self.__points = { { "ALL", rel or self.__parent } }
 end
 function Widget:GetNumPoints() return #self.__points end
+-- A tooltip remembers how it was owned (GameTooltip:SetOwner/GetAnchorType).
+-- Tests that need the owner or the clear on a new owner define their own.
+function Widget:SetOwner(owner, anchor) self.__anchorType = anchor end
+function Widget:GetAnchorType() return self.__anchorType end
 -- GetPoint is "SecretWhenAnchoringSecret" in the API docs. Once a text shows a
 -- secret value its anchoring is secret and the offsets come back secret. This
 -- caused a player's error: arithmetic on a secret number when nudging health text.
@@ -904,6 +952,13 @@ function Widget:ClearFocus()
     focusScript(self, "OnEditFocusLost")
 end
 function Widget:HasFocus() return stub.focus == self end
+-- EditBox:Insert puts text in at the cursor; the fake box's cursor is always at
+-- the end. Like the client, it refuses a secret.
+function Widget:Insert(text)
+    if isSecret(text) then error("bad argument #1 to 'Insert' (secret value)", 2) end
+    if type(text) ~= "string" then return end
+    self:SetText((self:GetText() or "") .. text)
+end
 -- A secret alpha gives the frame the secret Alpha aspect (SecretArgumentsAddAspect).
 -- No number (nothing passed) errors as in the client.
 function Widget:SetAlpha(a)
@@ -1221,6 +1276,13 @@ end
 -- adds no line break and only fires OnEnterPressed, as in game.
 function Widget:SetMultiLine(on) self.__multiLine = on and true or false end
 function Widget:IsMultiLine() return self.__multiLine == true end
+-- An edit box's room around its text (the chat box keeps its "Say:" label there).
+function Widget:SetTextInsets(l, r, t, b) self.__insets = { l or 0, r or 0, t or 0, b or 0 } end
+function Widget:GetTextInsets()
+    local i = self.__insets
+    if not i then return 0, 0, 0, 0 end
+    return i[1], i[2], i[3], i[4]
+end
 function Widget:SetJustifyH(j) self.__justifyH = j end
 function Widget:GetJustifyH() return self.__justifyH or "CENTER" end
 -- The room between a wrapped text's lines (FontString:SetSpacing; the docs
@@ -1971,7 +2033,18 @@ function stub.FireEvent(event, ...)
             local pass = true
             if filter and #filter > 0 then
                 pass = false
-                for _, u in ipairs(filter) do if u == unit then pass = true end end
+                -- stub.UnitEventsKeepPlayer: a group token registered while
+                -- someone held it hears that player, wherever they are now.
+                local kept = stub.unitEventsKeepPlayer and rawget(f, "__unitWho")
+                kept = kept and kept[event]
+                for i, u in ipairs(filter) do
+                    local who = kept and kept[i]
+                    if who then
+                        if who == stub.units[unit] then pass = true end
+                    elseif u == unit then
+                        pass = true
+                    end
+                end
             end
             if pass then
                 if secretArgs then callHandler(f.__scripts.OnEvent, secretArgs, nargs, f, event, ...)
@@ -3084,7 +3157,51 @@ _G.GetBindingAction = function(key)
 end
 _G.GetBindingText = function(key) return key end
 _G.GetCurrentBindingSet = function() return 1 end
-_G.SaveBindings = function() end
+-- The client's: a key belongs to one command at a time, a command keeps its keys
+-- in the order they were bound (the game's KeybindListener relies on that), and
+-- nil unbinds the key. Refused in combat. Nothing lasts until SaveBindings;
+-- LoadBindings takes the last saved set back (Quick Keybind's Cancel).
+_G.SetBinding = function(key, cmd)
+    blockedInCombat("SetBinding")
+    for c, keys in pairs(stub.bindings) do
+        for i = #keys, 1, -1 do if keys[i] == key then table.remove(keys, i) end end
+        if #keys == 0 then stub.bindings[c] = nil end
+    end
+    if cmd then
+        stub.bindings[cmd] = stub.bindings[cmd] or {}
+        table.insert(stub.bindings[cmd], key)
+    end
+    return true
+end
+local function copyBindings(from)
+    local out = {}
+    for c, keys in pairs(from or {}) do out[c] = { unpack(keys) } end
+    return out
+end
+_G.SaveBindings = function() stub.savedBindings = copyBindings(stub.bindings) end
+_G.LoadBindings = function() stub.bindings = copyBindings(stub.savedBindings or stub.bindings) end
+_G.IsMetaKeyDown = function() return stub.meta == true end
+-- From the game's Blizzard_SharedXML/BindingUtil.lua, line for line.
+do
+    local metaKeys = { LALT = 1, RALT = 2, LCTRL = 3, RCTRL = 4, LSHIFT = 5, RSHIFT = 6, LMETA = 7, RMETA = 8,
+                       ALT = 9, CTRL = 10, SHIFT = 11, META = 12 }
+    local ignoredKeys = { UNKNOWN = true, BUTTON1 = true, BUTTON2 = true }
+    local mouse = { LeftButton = "BUTTON1", RightButton = "BUTTON2", MiddleButton = "BUTTON3" }
+    for i = 1, 31 do mouse["Button" .. i] = "BUTTON" .. i end
+    _G.GetConvertedKeyOrButton = function(k) return mouse[k] or k end
+    _G.IsMetaKey = function(k) return metaKeys[k] ~= nil end
+    _G.IsKeyPressIgnoredForBinding = function(k) return IsMetaKey(k) or ignoredKeys[k] == true end
+    _G.CreateKeyChordStringUsingMetaKeyState = function(key)
+        local chord = {}
+        if IsAltKeyDown() then table.insert(chord, "ALT") end
+        if IsControlKeyDown() then table.insert(chord, "CTRL") end
+        if IsShiftKeyDown() then table.insert(chord, "SHIFT") end
+        if IsMetaKeyDown() then table.insert(chord, "META") end
+        if not IsMetaKey(key) then table.insert(chord, key) end
+        return table.concat(chord, "-")
+    end
+    _G.GetBindingName = function(binding) return _G["BINDING_NAME_" .. tostring(binding)] or binding end
+end
 -- The game's own Settings rows set these (ModifiedClickSettingMixin).
 stub.modifiedClicks = {}
 _G.GetModifiedClick = function(action) return stub.modifiedClicks[action] or "NONE" end
@@ -3235,9 +3352,22 @@ _G.C_AddOns = {
 }
 -- Refuses a secret unit, as the game's docs say. The third argument leaves
 -- the round mask off (a square face).
+-- __portraitWho is whose face it now shows (the unit's GUID at the time).
 _G.SetPortraitTexture = function(tex, unit, square)
     if issecretvalue and issecretvalue(unit) then error("SetPortraitTexture: secret argument") end
     tex.__portraitUnit, tex.__portraitSquare = unit, square == true
+    tex.__portraitWho = UnitGUID(unit)
+    stub.portraitTextures = stub.portraitTextures or setmetatable({}, { __mode = "k" })
+    stub.portraitTextures[tex] = true
+end
+-- The client redraws its portrait images and sends PORTRAITS_UPDATED so every
+-- face gets drawn again (the game's unit frames, inspect window and character
+-- button all do). A texture that isn't drawn again keeps showing whatever the
+-- client left behind it: players saw the focus's or their own face on the
+-- target. stub.PortraitsReused(guid) puts that face on every drawn texture;
+-- the test then fires PORTRAITS_UPDATED itself.
+function stub.PortraitsReused(guid)
+    for tex in pairs(stub.portraitTextures or {}) do tex.__portraitWho = guid end
 end
 _G.UnitIsUnit = function(a, b)
     local x, y = U(a), U(b)
@@ -3470,11 +3600,13 @@ local function threatEntry(u, mob)
 end
 _G.UnitIsAFK = function(u) local x = U(u); return x ~= nil and x.afk == true end   -- secret in chat lockdown, per the docs
 _G.UnitIsDND = function(u) local x = U(u); return x ~= nil and x.dnd == true end   -- same
--- The raid roster by index: a unit "raidN" whose subgroup is its group (name, rank, subgroup, ...).
+-- The raid roster by index, as the client's: name, rank, subgroup, level, class
+-- name, class token, zone, online, dead, duty ("MAINTANK"/"MAINASSIST" from the
+-- unit's .duty), master looter, combat role (the unit's .role).
 _G.GetRaidRosterInfo = function(i)
     local x = U("raid" .. tostring(i))
     if not x then return nil end
-    return x.name, 0, x.subgroup or 1
+    return x.name, 0, x.subgroup or 1, x.level, x.class, x.class, nil, true, x.dead == true, x.duty, false, x.role or "NONE"
 end
 -- name, rank name, rank index, as the client's.
 _G.GetGuildInfo = function(u) local x = U(u); if x then return x.guild, x.guildRank, x.guildRank and 1 or nil end end
@@ -4284,7 +4416,7 @@ function stub.BagReads()
 end
 
 -- Globals Reset clears (the addon under test and its saved variables). Another addon that copies this file changes the list.
-stub.RESET_GLOBALS = { "DaylightUIDB", "DaylightUIAuctionDB", "DaylightUI", "SLASH_DAYLIGHTUI1" }
+stub.RESET_GLOBALS = { "DaylightUIDB", "DaylightUIAuctionDB", "DaylightUI", "SLASH_DAYLIGHTUI1", "UnitPosition" }
 -- stub.feelOwner is the table whose .Win.Feel FinishFade settles (nil = DaylightUI).
 stub.feelOwner = nil
 -- loadFiles(dir, files, addonName, ns, after) loads an addon's files like the client (defined below).
@@ -4303,6 +4435,11 @@ function stub.Reset()
     stub.ResetTimers()
     stub.chat, stub.errors, stub.modifiedClicks = {}, {}, {}
     stub.units, stub.loadedAddOns, stub.unknownEvents = {}, {}, {}
+    -- The client's check of an event name, the same one RegisterEvent makes.
+    _G.C_EventUtils = { IsEventValid = function(e)
+        if type(e) ~= "string" or stub.unknownEvents[e] then return false end
+        return stub.docEvents == nil or stub.docEvents[e] == true
+    end }
     stub.spells = {}
     stub.keyDownCVar = nil
     stub.inWorldUI, stub.bubbles = true, nil
@@ -4765,7 +4902,7 @@ function stub.WrapSecrets()
     end
 end
 
-stub.CORE_FILES = { "Locales/Locales.lua", "Locales/ruRU.lua", "Locales/zhCN.lua", "Locales/koKR.lua", "Locales/frFR.lua", "Locales/esES.lua", "Locales/deDE.lua", "Core.lua", "DB.lua", "Pixel.lua", "Style.lua", "Tips.lua", "GameFonts.lua", "DamageText.lua", "Motion.lua", "Sound.lua", "Pad.lua", "Media.lua", "Health.lua", "Weapons.lua", "Threat.lua", "Interrupt.lua", "Spots.lua", "Dots.lua", "DotsDraw.lua", "PrivateAuras.lua", "Taint.lua", "BugReport.lua", "PlateReport.lua", "WorldWatch.lua", "Gradients.lua", "BarFx.lua", "BarFxStyles.lua", "BarFxSoft.lua", "BarFxDaybreak.lua", "Movers.lua", "Fade.lua", "FadeUpgrade.lua", "EditMode.lua", "EditModeBase.lua", "GameMovers.lua", "PTRButton.lua", "QuestieAside.lua", "PrettyAside.lua", "OpenMap.lua", "CombatText/Kinds.lua", "CombatText/Lines.lua", "CombatText/Feed.lua", "CombatText/Page.lua", "Options/Registry.lua", "Options/Theme.lua",
+stub.CORE_FILES = { "Locales/Locales.lua", "Locales/ruRU.lua", "Locales/zhCN.lua", "Locales/koKR.lua", "Locales/frFR.lua", "Locales/esES.lua", "Locales/deDE.lua", "Core.lua", "DB.lua", "Pixel.lua", "Style.lua", "Tips.lua", "GameFonts.lua", "DamageText.lua", "Motion.lua", "Sound.lua", "Pad.lua", "Media.lua", "Health.lua", "Weapons.lua", "Threat.lua", "Interrupt.lua", "Dodges.lua", "Spots.lua", "Dots.lua", "DotsDraw.lua", "PrivateAuras.lua", "Taint.lua", "Watchdog.lua", "BugReport.lua", "PlateReport.lua", "WorldWatch.lua", "Gradients.lua", "BarFx.lua", "BarFxStyles.lua", "BarFxSoft.lua", "BarFxDaybreak.lua", "Movers.lua", "Fade.lua", "FadeUpgrade.lua", "EditMode.lua", "EditModeBase.lua", "GameMovers.lua", "PTRButton.lua", "QuestieAside.lua", "PrettyAside.lua", "OpenMap.lua", "CombatText/Kinds.lua", "CombatText/Lines.lua", "CombatText/Feed.lua", "CombatText/Page.lua", "Options/Registry.lua", "Options/Theme.lua",
                     "Options/Widgets.lua", "Options/SampleStrip.lua", "Options/Nav.lua", "Options/Results.lua", "Options/Panel.lua", "GameMenu.lua", "Installer.lua", "InstallerDraft.lua", "InstallerPages.lua", "InstallerCards.lua", "InstallerScreen.lua", "InstallerUI.lua", "InstallerChrome.lua", "InstallerSteps.lua", "InstallerPlugins.lua", "InstallerLooks.lua", "InstallerDuel.lua", "Welcome.lua", "Clashes.lua", "Profiles.lua", "Alts.lua", "Plugins.lua", "API.lua", "Donators.lua", "PatchNotes.lua", "PatchNotesUI.lua", "TestBox.lua", "Windows/Feel.lua", "Windows/Frame.lua", "Windows/Room.lua", "Windows/Follow.lua", "Windows/Swap.lua", "Windows/Parts.lua", "Windows/Keys.lua", "Windows/Cast.lua", "Tour.lua" }
 stub.BUFFS_FILES = { "Core.lua", "Categories.lua", "Data.lua", "Classify.lua", "Auras.lua", "Spells.lua", "Layout.lua",
                      "Scan.lua", "Preview.lua", "Widgets.lua", "Bar.lua", "Feel.lua", "DebuffBar.lua", "Private.lua", "PreviewBar.lua", "ReminderData.lua", "ReminderRow.lua", "Reminder.lua", "ReminderSelf.lua", "ReminderItems.lua", "ReminderPicker.lua", "EdgeEditor.lua", "Commands.lua",
@@ -4822,7 +4959,7 @@ end
 -- Another addon's tests load their own files the same way (DaylightMogul).
 stub.LoadFiles = loadFiles
 
-stub.SKINS_FILES = { "Defaults.lua", "Kit.lua", "Engine.lua", "Packs/NPC.lua", "Packs/Spells.lua", "Packs/Social.lua", "Packs/Collections.lua", "Packs/System.lua", "Packs/Breath.lua", "Packs/LossOfControl.lua", "Rolls/Chat.lua", "Rolls/Data.lua", "Rolls/Card.lua", "Rolls/Sample.lua", "Rolls/Stack.lua", "Packs/Game/Spellbook.lua", "Packs/Game/Character.lua", "Packs/Game/Npc.lua", "Packs/Game/Inspect.lua", "Packs/Game/Lfg.lua", "Packs/Game/Mail.lua", "Packs/Game/Social.lua", "Packs/Game/Legacy.lua", "Packs/Addons/Ace3.lua", "Packs/Addons/Questie.lua", "Packs/Addons/RXPGuides.lua", "Packs/Addons/ForeverDungeonJournal.lua", "Packs/Addons/NeedRoll.lua", "Packs/Addons/DBM.lua", "Packs/Addons/BigWigs.lua", "Packs/Addons/Attune.lua", "Packs/Addons/OPie.lua", "Packs/Addons/Hekili.lua", "Packs/Addons/PrettyTooltip.lua", "Packs/Addons/Bagnon.lua", "Packs/Addons/Baganator.lua", "MapMove.lua", "MapRevealData.lua", "MapReveal.lua", "MapPinsData.lua", "MapPins.lua", "MapLevels.lua", "WindowScale.lua", "WindowMove.lua", "Options.lua", "Module.lua" }
+stub.SKINS_FILES = { "Defaults.lua", "Kit.lua", "Engine.lua", "Packs/NPC.lua", "Packs/Spells.lua", "Packs/Social.lua", "Packs/Collections.lua", "Packs/System.lua", "Packs/Breath.lua", "Packs/LossOfControl.lua", "Rolls/Chat.lua", "Rolls/Data.lua", "Rolls/Card.lua", "Rolls/Sample.lua", "Rolls/Stack.lua", "Packs/Game/Spellbook.lua", "Packs/Game/Character.lua", "Packs/Game/Npc.lua", "Packs/Game/Inspect.lua", "Packs/Game/Lfg.lua", "Packs/Game/Mail.lua", "Packs/Game/Social.lua", "Packs/Game/Legacy.lua", "Packs/Addons/Ace3.lua", "Packs/Addons/Questie.lua", "Packs/Addons/RXPGuides.lua", "Packs/Addons/ForeverDungeonJournal.lua", "Packs/Addons/NeedRoll.lua", "Packs/Addons/DBM.lua", "Packs/Addons/BigWigs.lua", "Packs/Addons/Attune.lua", "Packs/Addons/OPie.lua", "Packs/Addons/Hekili.lua", "Packs/Addons/PrettyTooltip.lua", "Packs/Addons/Bagnon.lua", "Packs/Addons/Baganator.lua", "Packs/Addons/Spoken.lua", "MapMove.lua", "MapRevealData.lua", "MapReveal.lua", "MapPinsData.lua", "MapPins.lua", "MapLevels.lua", "WindowScale.lua", "WindowMove.lua", "Options.lua", "Module.lua" }
 
 -- Loads the core (and optionally the unit frames module) into fresh namespaces
 -- the way the client does, then fires the load events.
@@ -4881,7 +5018,7 @@ function stub.Load(opts)
     end
     if opts.bags then
         local BG = {}
-        loadFiles("DaylightUI_Bags/", { "Defaults.lua", "Saved.lua", "Items.lua", "Search.lua", "Plugins.lua", "ItemTree.lua", "Categories.lua", "Junk.lua", "Repair.lua", "Bags.lua", "Layout.lua", "Stack.lua", "Keep.lua", "Swap.lua", "Window.lua", "Move.lua", "Disenchant.lua", "Guard.lua", "Prep.lua", "Slots.lua", "Bank.lua", "Viewer.lua",
+        loadFiles("DaylightUI_Bags/", { "Defaults.lua", "Saved.lua", "Items.lua", "Search.lua", "Plugins.lua", "ItemTree.lua", "Categories.lua", "Junk.lua", "QuestNeed.lua", "Repair.lua", "Bags.lua", "Layout.lua", "Stack.lua", "Keep.lua", "Swap.lua", "Window.lua", "Move.lua", "Disenchant.lua", "Guard.lua", "Prep.lua", "Slots.lua", "Bank.lua", "Viewer.lua",
                                         "Currency.lua", "MoneyRoll.lua",
                                         "OpenClose.lua", "Options.lua", "Module.lua" }, "DaylightUI_Bags", BG)
         stub.FireEvent("ADDON_LOADED", "DaylightUI_Bags")

@@ -148,7 +148,7 @@ function W.TintDaylight(tex, alpha)
     local a, b = Style.GRADIENT_SHAPE[1], Style.GRADIENT_SHAPE[2]
     if tex.SetGradient and CreateColor then
         tex:SetVertexColor(1, 1, 1, alpha)
-        tex:SetGradient("HORIZONTAL", CreateColor(a[1], a[2], a[3], alpha), CreateColor(b[1], b[2], b[3], alpha))
+        Style.Gradient(tex, "HORIZONTAL", a[1], a[2], a[3], alpha, b[1], b[2], b[3], alpha)
     else
         local m = Style.GRADIENT_MID
         tex:SetVertexColor(m[1], m[2], m[3], alpha)
@@ -255,28 +255,30 @@ local BTN = W.BUTTON
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 
 local function vertical(tex, top, bottom)
-    W.Tint(tex, { 1, 1, 1 })
+    tex:SetVertexColor(1, 1, 1, 1)
     if tex.SetGradient and CreateColor then
-        tex:SetGradient("VERTICAL", CreateColor(bottom[1], bottom[2], bottom[3], 1), CreateColor(top[1], top[2], top[3], 1))
+        Style.Gradient(tex, "VERTICAL", bottom[1], bottom[2], bottom[3], 1, top[1], top[2], top[3], 1)
     else
         W.Tint(tex, top)
     end
 end
 
--- Color at t (0 left, 1 right) along a gradient accent.
+-- Color at t (0 left, 1 right) along a gradient accent, as r, g, b. Runs on
+-- every frame of a hover, so it makes no tables.
 local function accentAt(lo, hi, t)
-    if not lo then return { Style.Accent() } end
-    return { lo[1] + (hi[1] - lo[1]) * t, lo[2] + (hi[2] - lo[2]) * t, lo[3] + (hi[3] - lo[3]) * t }
+    if not lo then return Style.Accent() end
+    return lo[1] + (hi[1] - lo[1]) * t, lo[2] + (hi[2] - lo[2]) * t, lo[3] + (hi[3] - lo[3]) * t
 end
 
 -- A horizontal piece from x0 to x1 (fractions of the width) in its slice of the accent.
 local function across(tex, lo, hi, x0, x1)
-    local a, z = accentAt(lo, hi, x0), accentAt(lo, hi, x1)
+    local r, g, b = accentAt(lo, hi, x0)
     if lo and tex.SetGradient and CreateColor then
+        local r2, g2, b2 = accentAt(lo, hi, x1)
         tex:SetVertexColor(1, 1, 1, 1)
-        tex:SetGradient("HORIZONTAL", CreateColor(a[1], a[2], a[3], 1), CreateColor(z[1], z[2], z[3], 1))
+        Style.Gradient(tex, "HORIZONTAL", r, g, b, 1, r2, g2, b2, 1)
     else
-        tex:SetVertexColor(a[1], a[2], a[3], 1)
+        tex:SetVertexColor(r, g, b, 1)
     end
 end
 
@@ -363,9 +365,10 @@ function W.Trace(frame, inset, thick, layer, quiet)
         if CreateColor then lo, hi = Style.AccentPair() end
         across(tr.top, lo, hi, 0, topW / w)
         across(tr.bottom, lo, hi, 0, bottomW / w)
-        local l, r = accentAt(lo, hi, 0), accentAt(lo, hi, 1)
-        tr.left:SetVertexColor(l[1], l[2], l[3], 1)
-        tr.right:SetVertexColor(r[1], r[2], r[3], 1)
+        local lr, lg, lb = accentAt(lo, hi, 0)
+        tr.left:SetVertexColor(lr, lg, lb, 1)
+        local rr, rg, rb = accentAt(lo, hi, 1)
+        tr.right:SetVertexColor(rr, rg, rb, 1)
         -- The end lights appear at once and go out when the two ends meet.
         local a = gleam and math.min(1, (1 - p) * 4) * G.alpha or 0
         for i, g in ipairs(tr.gleams) do
@@ -383,12 +386,15 @@ function W.Trace(frame, inset, thick, layer, quiet)
             end
         end
     end
+    -- Made once: a hover starts a tween on every enter and leave.
+    local function drawIn(p) tr.Draw(p, true) end
+    local function drawOut(p) tr.Draw(p, false) end
     function tr.To(on)
         local goal = on and 1 or 0
         if goal == tr.p then return end
         local M = DUI.Motion
         if M then
-            M.Tween(tr, tr.p, goal, goal == 1 and M.NORMAL or M.FAST, function(p) tr.Draw(p, goal == 1) end)
+            M.Tween(tr, tr.p, goal, goal == 1 and M.NORMAL or M.FAST, goal == 1 and drawIn or drawOut)
         else
             tr.Draw(goal)
         end
@@ -662,28 +668,75 @@ end
 
 -- Textures come from two pools made as needed and reused every frame: soft dots
 -- and plain strips. Whatever a frame doesn't use is hidden after it.
-local function glowTex(b, pool, isDot)
+-- kind: true = a soft dot, "corner" = the shell's soft shadow corner (a halo's
+-- corner), anything else = a plain strip carrying a two-color gradient.
+local function glowTex(b, pool, kind)
     local t = pool[b.glowUse[pool] + 1]
     if not t then
         t = b.glowOn:CreateTexture(nil, b.glowLayer, nil, b.glowSub)
-        t:SetTexture(isDot and MEDIA .. "glow.png" or WHITE)
+        if kind == "corner" then
+            t:SetTexture(Style.SHELL_ART.SHADOW, "CLAMP", "CLAMP")
+        else
+            t:SetTexture(kind == true and MEDIA .. "glow.png" or WHITE)
+        end
         t:SetBlendMode("ADD")
-        if not isDot and CreateColor then t.glowFrom, t.glowTo = CreateColor(1, 1, 1, 1), CreateColor(1, 1, 1, 1) end
+        if not kind and CreateColor then t.glowFrom, t.glowTo = CreateColor(1, 1, 1, 1), CreateColor(1, 1, 1, 1) end
         pool[#pool + 1] = t
     end
     b.glowUse[pool] = b.glowUse[pool] + 1
     return t
 end
 
+-- The pooled textures are placed, sized and colored on every frame of a glow,
+-- and in a resting or pulsing glow most of that is the same as the frame
+-- before. Each texture remembers what it was last given (only these set it),
+-- so a call that would change nothing is skipped.
+local function glowAnchor(t, point, rel, relPoint, x, y)
+    if t.gX == x and t.gY == y and t.gRel == rel and t.gPoint == point and t.gRelPoint == relPoint then return end
+    t.gX, t.gY, t.gRel, t.gPoint, t.gRelPoint = x, y, rel, point, relPoint
+    t:ClearAllPoints()
+    t:SetPoint(point, rel, relPoint, x, y)
+end
+
+local function glowSize(t, w, h)
+    if t.gW == w and t.gH == h then return end
+    t.gW, t.gH = w, h
+    t:SetSize(w, h)
+end
+
+local function glowTint(t, r, g, b, a)
+    if t.gR == r and t.gG == g and t.gB == b and t.gA == a then return end
+    t.gR, t.gG, t.gB, t.gA = r, g, b, a
+    t:SetVertexColor(r, g, b, a)
+end
+
+local function glowAlpha(t, a)
+    if t.gAlpha == a then return end
+    t.gAlpha = a
+    t:SetAlpha(a)
+end
+
+-- A strip's two-color gradient, over a white vertex color (a plain vertex
+-- color set afterwards would clear it), skipped when both colors are as before.
+local function glowGradient(t, orientation, r0, g0, b0, a0, r1, g1, b1, a1)
+    local from, to = t.glowFrom, t.glowTo
+    if t.gOrient == orientation and from.r == r0 and from.g == g0 and from.b == b0 and from.a == a0
+        and to.r == r1 and to.g == g1 and to.b == b1 and to.a == a1 then return end
+    t.gOrient = orientation
+    from.r, from.g, from.b, from.a = r0, g0, b0, a0
+    to.r, to.g, to.b, to.a = r1, g1, b1, a1
+    t:SetVertexColor(1, 1, 1, 1)
+    t:SetGradient(orientation, from, to)
+end
+
 local function glowDot(b, d, size, c, alpha)
     if alpha <= 0.01 then return end
     local t = glowTex(b, b.glowDots, true)
     local x, y = glowPoint(b, d)
-    t:ClearAllPoints()
-    t:SetPoint("CENTER", b.glowFrame or b, "TOPLEFT", x, y)
-    t:SetSize(size, size)
-    t:SetVertexColor(c[1], c[2], c[3], 1)
-    t:SetAlpha(alpha)
+    glowAnchor(t, "CENTER", b.glowFrame or b, "TOPLEFT", x, y)
+    glowSize(t, size, size)
+    glowTint(t, c[1], c[2], c[3], 1)
+    glowAlpha(t, alpha)
     t:Show()
 end
 
@@ -750,20 +803,15 @@ local function glowPiece(b, side, p0, p1, a0, a1, c0, c1)
         x, y = i + bl + (tl - bl) * f1, -(i + h - h * f1)
         len, lean = h * (f1 - f0), (tl - bl) * (f1 - f0)
     end
-    tex:ClearAllPoints()
-    tex:SetPoint("TOPLEFT", b.glowFrame or b, "TOPLEFT", x, y)
-    if horiz then tex:SetSize(len, T) else tex:SetSize(T, len) end
+    glowAnchor(tex, "TOPLEFT", b.glowFrame or b, "TOPLEFT", x, y)
+    if horiz then glowSize(tex, len, T) else glowSize(tex, T, len) end
     glowLean(tex, lean)
     tex:Show()
     -- Gradients run left to right and bottom to top; the right and bottom sides
     -- are walked the other way.
     if side == 2 or side == 3 then a0, a1, c0, c1 = a1, a0, c1, c0 end
     if tex.SetGradient and CreateColor then
-        local from, to = tex.glowFrom, tex.glowTo
-        from.r, from.g, from.b, from.a = c0[1], c0[2], c0[3], a0
-        to.r, to.g, to.b, to.a = c1[1], c1[2], c1[3], a1
-        tex:SetVertexColor(1, 1, 1, 1)
-        tex:SetGradient(horiz and "HORIZONTAL" or "VERTICAL", from, to)
+        glowGradient(tex, horiz and "HORIZONTAL" or "VERTICAL", c0[1], c0[2], c0[3], a0, c1[1], c1[2], c1[3], a1)
     else
         tex:SetVertexColor(c1[1], c1[2], c1[3], math.max(a0, a1))
     end
@@ -861,6 +909,296 @@ function STYLE.shine(b, at, fade, lo, hi, size)
     glowDot(b, L[1] + L[2] + bot, size, hi, 0.8 * e)
 end
 
+-- Signals: glow shapes drawn just outside a square-cornered frame, picked as a
+-- spell's glow Style in the Cooldown Manager. Every distance is a
+-- share of the frame's short side, measured from its edge to the middle of the
+-- stroke, so they grow and shrink with it. At rest nothing reaches further than
+-- W.SIGNAL_REACH past the edge: the game's own spell alert is 1.4 times the button,
+-- a fifth of it past each side. Each is fn(b, at, fade, lo, hi, size, age), age =
+-- seconds since it was lit; one that returns "still" has stopped moving, so its
+-- clock stops and what it drew stays. With motion off each draws its resting state
+-- and stands still. Not in the shared glow style menus (main buttons, nameplates).
+W.SIGNAL_REACH = 0.2
+W.SIGNALS = {}
+-- Their names in the Cooldown Manager's Style menu, after Ring (the game's proc glow).
+W.SIGNAL_ORDER = { "bracket", "tap", "ripple", "band", "chase", "dash" }
+W.SIGNAL_NAMES = { bracket = "Brackets", tap = "Ticks", ripple = "Ripple", band = "Band", chase = "Chase", dash = "Dashes" }
+local SIG = W.SIGNALS
+-- Each signal's numbers, shares of the short side (seconds for times).
+W.SIGNAL_SIZES = {}
+local SIZES = W.SIGNAL_SIZES
+local HALO_ALPHA = 0.45
+local sigMid = { 0, 0, 0 }
+local WHITE_RGB = { 1, 1, 1 }
+
+local function easeOut(p)
+    p = math.max(0, math.min(1, p))
+    return 1 - (1 - p) ^ 3
+end
+
+local function sigStill() return not (DUI.Motion and DUI.Motion.On()) end
+
+-- Puts the band out past the frame's edge (to the stroke's middle), thick wide,
+-- and works out its sides the way glowPiece walks them.
+local function sigBand(b, out, thick)
+    local s = b.glowShort
+    local T = math.max(1, s * thick)
+    local i = -(s * out + T / 2)
+    b.glowInset, b.glowThick = i, T
+    local w, h = b.glowFW - 2 * i, b.glowFH - 2 * i
+    b.glowW, b.glowH = w, h
+    local L = b.glowLen
+    L[1], L[2], L[3], L[4] = w, h, w, h
+    b.glowAround = 2 * (w + h)
+end
+
+-- The color at p along a side: left to right across the frame.
+local function sideColor(out, b, side, p, lo, hi)
+    local f = 0
+    if side == 1 then f = p / b.glowLen[1]
+    elseif side == 2 then f = 1
+    elseif side == 3 then f = 1 - p / b.glowLen[3] end
+    return mix(out, lo, hi, f)
+end
+
+-- A run of the band from d0 to d1 (clockwise from the top-left corner), across
+-- corners if it has to.
+local function sigSpan(b, d0, d1, a, lo, hi)
+    local L, start = b.glowLen, 0
+    for side = 1, 4 do
+        local e = start + L[side]
+        local p0, p1 = math.max(d0, start) - start, math.min(d1, e) - start
+        if p1 > p0 then
+            glowPiece(b, side, p0, p1, a, a, sideColor(mixA, b, side, p0, lo, hi), sideColor(mixB, b, side, p1, lo, hi))
+        end
+        start = e
+    end
+end
+
+local function sigOutline(b, a, lo, hi)
+    local L = b.glowLen
+    glowPiece(b, 1, 0, L[1], a, a, lo, hi)
+    glowPiece(b, 2, 0, L[2], a, a, hi, hi)
+    glowPiece(b, 3, 0, L[3], a, a, hi, lo)
+    glowPiece(b, 4, 0, L[4], a, a, lo, lo)
+end
+
+-- Dashes round the band, dash long with gap between, shifted on by offset.
+local function sigDashes(b, dash, gap, offset, a, lo, hi)
+    local step, around = dash + gap, b.glowAround
+    if step <= 0 then return end
+    local d = -(offset % step)
+    while d < around do
+        local d0, d1 = math.max(0, d), math.min(around, d + dash)
+        if d1 > d0 then sigSpan(b, d0, d1, a, lo, hi) end
+        d = d + step
+    end
+end
+
+-- The halo: a soft light from the band's middle out to reach past the frame's
+-- edge, its sides plain strips fading outward, its corners the shell's soft
+-- shadow corner. The halo's own sides, as the band's: top left to right, right
+-- top down, bottom right to left, left bottom up.
+-- The shadow art is solid from 0.625 in, so each corner takes the part before it.
+local HALO_CORNER = { { 0, 0.625, 0, 0.625 }, { 0.625, 0, 0, 0.625 }, { 0.625, 0, 0.625, 0 }, { 0, 0.625, 0.625, 0 } }
+local function haloFrame(b)
+    local c = b.glowInset + b.glowThick / 2
+    return c, b.glowFW - c, -c, -(b.glowFH - c)
+end
+
+local function haloEdge(b, side, p0, p1, H, c, a)
+    if p1 - p0 < 0.5 or H < 0.5 or a <= 0.01 then return end
+    local t = glowTex(b, b.glowHaloEdges)
+    local X0, X1, Y0, Y1 = haloFrame(b)
+    local f = b.glowFrame or b
+    local r, g, bl = c[1], c[2], c[3]
+    local grad = t.SetGradient and glowGradient or nil
+    if side == 1 then
+        glowAnchor(t, "BOTTOMLEFT", f, "TOPLEFT", X0 + p0, Y0)
+        glowSize(t, p1 - p0, H)
+        if grad then grad(t, "VERTICAL", r, g, bl, a, r, g, bl, 0) end
+    elseif side == 2 then
+        glowAnchor(t, "TOPLEFT", f, "TOPLEFT", X1, Y0 - p0)
+        glowSize(t, H, p1 - p0)
+        if grad then grad(t, "HORIZONTAL", r, g, bl, a, r, g, bl, 0) end
+    elseif side == 3 then
+        glowAnchor(t, "TOPLEFT", f, "TOPLEFT", X1 - p1, Y1)
+        glowSize(t, p1 - p0, H)
+        if grad then grad(t, "VERTICAL", r, g, bl, 0, r, g, bl, a) end
+    else
+        glowAnchor(t, "BOTTOMRIGHT", f, "TOPLEFT", X0, Y1 + p0)
+        glowSize(t, H, p1 - p0)
+        if grad then grad(t, "HORIZONTAL", r, g, bl, 0, r, g, bl, a) end
+    end
+    t:Show()
+end
+
+local function haloCorner(b, k, H, c, a)
+    if H < 0.5 or a <= 0.01 then return end
+    local t = glowTex(b, b.glowHaloCorners, "corner")
+    local X0, X1, Y0, Y1 = haloFrame(b)
+    local f = b.glowFrame or b
+    if k == 1 then glowAnchor(t, "BOTTOMRIGHT", f, "TOPLEFT", X0, Y0)
+    elseif k == 2 then glowAnchor(t, "BOTTOMLEFT", f, "TOPLEFT", X1, Y0)
+    elseif k == 3 then glowAnchor(t, "TOPLEFT", f, "TOPLEFT", X1, Y1)
+    else glowAnchor(t, "TOPRIGHT", f, "TOPLEFT", X0, Y1) end
+    glowSize(t, H, H)
+    if t.gCorner ~= k then
+        t.gCorner = k
+        t:SetTexCoord(HALO_CORNER[k][1], HALO_CORNER[k][2], HALO_CORNER[k][3], HALO_CORNER[k][4])
+    end
+    glowTint(t, c[1], c[2], c[3], 1)
+    glowAlpha(t, a)
+    t:Show()
+end
+
+-- How deep a halo is when the band's middle sits out past the edge.
+local function haloDepth(b, out) return math.max(0, (W.SIGNAL_REACH - out) * b.glowShort) end
+
+local function haloAll(b, H, c, a)
+    local X0, X1, Y0, Y1 = haloFrame(b)
+    local w, h = X1 - X0, Y0 - Y1
+    for side = 1, 4 do haloEdge(b, side, 0, (side == 1 or side == 3) and w or h, H, c, a) end
+    for k = 1, 4 do haloCorner(b, k, H, c, a) end
+end
+
+-- A white flash over the frame as something arrives.
+local function sigFlash(b, age)
+    if sigStill() or age >= DUI.Motion.SLOW then return end
+    local p = age / DUI.Motion.SLOW
+    local t = glowTex(b, b.glowDots, true)
+    glowAnchor(t, "CENTER", b.glowFrame or b, "CENTER", 0, 0)
+    local size = b.glowShort * (0.6 + 1.2 * p)
+    glowSize(t, size, size)
+    glowTint(t, 1, 1, 1, 1)
+    glowAlpha(t, 0.6 * (1 - p))
+    t:Show()
+end
+
+-- Proc: four corner brackets fly in from further out and settle, then pulse.
+SIZES.bracket = { out = 0.12, from = 0.82, arm = 0.34, thick = 0.10, beat = 1.26 }
+function SIG.bracket(b, _, fade, lo, hi, _, age)
+    local P, still = SIZES.bracket, sigStill()
+    local e = still and 1 or easeOut(age / DUI.Motion.NORMAL)
+    local out = P.out + (P.from - P.out) * (1 - e)
+    sigBand(b, out, P.thick)
+    local pulse = still and 1 or 0.75 + 0.25 * math.sin(age * TAU / P.beat)
+    -- Seen from the first frame, brightening as they land: fight info never waits.
+    local a = (0.4 + 0.6 * e) * pulse * fade
+    local L, arm = b.glowLen, P.arm * b.glowShort
+    local armW, armH = math.min(arm, L[1] / 2), math.min(arm, L[2] / 2)
+    glowPiece(b, 1, 0, armW, a, a, lo, lo)
+    glowPiece(b, 1, L[1] - armW, L[1], a, a, hi, hi)
+    glowPiece(b, 2, 0, armH, a, a, hi, hi)
+    glowPiece(b, 2, L[2] - armH, L[2], a, a, hi, hi)
+    glowPiece(b, 3, 0, armW, a, a, hi, hi)
+    glowPiece(b, 3, L[3] - armW, L[3], a, a, lo, lo)
+    glowPiece(b, 4, 0, armH, a, a, lo, lo)
+    glowPiece(b, 4, L[4] - armH, L[4], a, a, lo, lo)
+    -- The halo follows the brackets only.
+    local H, ha = haloDepth(b, P.out), HALO_ALPHA * a
+    local X0, X1, Y0, Y1 = haloFrame(b)
+    local w, h = X1 - X0, Y0 - Y1
+    local hw, hh = math.min(arm, w / 2), math.min(arm, h / 2)
+    for k = 1, 4 do haloCorner(b, k, H, (k == 1 or k == 4) and lo or hi, ha) end
+    haloEdge(b, 1, 0, hw, H, lo, ha); haloEdge(b, 1, w - hw, w, H, hi, ha)
+    haloEdge(b, 2, 0, hh, H, hi, ha); haloEdge(b, 2, h - hh, h, H, hi, ha)
+    haloEdge(b, 3, 0, hw, H, hi, ha); haloEdge(b, 3, w - hw, w, H, lo, ha)
+    haloEdge(b, 4, 0, hh, H, lo, ha); haloEdge(b, 4, h - hh, h, H, lo, ha)
+    sigFlash(b, age)
+    if still then return "still" end
+end
+
+-- Usable: a tick on the middle of each side taps in toward the frame and eases
+-- back out, one tap every cycle. A bar's short ends get none.
+SIZES.tap = { out = 0.08, from = 0.20, long = 0.40, thick = 0.10, cycle = 0.8, hold = 0.5 }
+function SIG.tap(b, _, fade, lo, hi, _, age)
+    local P, still = SIZES.tap, sigStill()
+    local tap = 1
+    if not still then
+        local M, c = DUI.Motion, age % P.cycle
+        if c < M.NORMAL then tap = easeOut(c / M.NORMAL)
+        else tap = 1 - math.max(0, (c - P.hold) / (P.cycle - P.hold)) end
+    end
+    local out = P.out + (P.from - P.out) * (1 - tap)
+    sigBand(b, out, P.thick)
+    local a = (0.6 + 0.4 * tap) * fade
+    local L, long = b.glowLen, P.long * b.glowShort
+    local fw, fh = b.glowFW, b.glowFH
+    local H, ha = haloDepth(b, P.out), HALO_ALPHA * a
+    local X0, X1, Y0, Y1 = haloFrame(b)
+    local w, h = X1 - X0, Y0 - Y1
+    mix(sigMid, lo, hi, 0.5)
+    if fh <= fw * 1.25 then
+        glowPiece(b, 1, (L[1] - long) / 2, (L[1] + long) / 2, a, a, sigMid, sigMid)
+        glowPiece(b, 3, (L[3] - long) / 2, (L[3] + long) / 2, a, a, sigMid, sigMid)
+        haloEdge(b, 1, (w - long) / 2, (w + long) / 2, H, sigMid, ha)
+        haloEdge(b, 3, (w - long) / 2, (w + long) / 2, H, sigMid, ha)
+    end
+    if fw <= fh * 1.25 then
+        glowPiece(b, 2, (L[2] - long) / 2, (L[2] + long) / 2, a, a, hi, hi)
+        glowPiece(b, 4, (L[4] - long) / 2, (L[4] + long) / 2, a, a, lo, lo)
+        haloEdge(b, 2, (h - long) / 2, (h + long) / 2, H, hi, ha)
+        haloEdge(b, 4, (h - long) / 2, (h + long) / 2, H, lo, ha)
+    end
+    if still then return "still" end
+end
+
+-- Ready: two ripples run out from the edge and fade, then a thin lit edge stays.
+SIZES.ripple = { reach = 0.55, thick = 0.08, thin = 0.04, edge = 0.05, edgeThick = 0.05, edgeAlpha = 0.55 }
+function SIG.ripple(b, _, fade, lo, hi, _, age)
+    local P, M, still = SIZES.ripple, DUI.Motion, sigStill()
+    local done = still or age >= M.NORMAL + M.SLOW
+    if not done then
+        for k = 0, 1 do
+            local q = (age - k * M.NORMAL) / M.SLOW
+            if q > 0 and q < 1 then
+                sigBand(b, P.reach * easeOut(q), P.thick - (P.thick - P.thin) * q)
+                mix(sigMid, lo, hi, q)
+                sigOutline(b, (1 - q) * fade, sigMid, sigMid)
+            end
+        end
+    end
+    local e = done and 1 or easeOut((age - M.NORMAL) / M.SLOW)
+    local a = P.edgeAlpha * e * fade
+    sigBand(b, P.edge, P.edgeThick)
+    sigOutline(b, a, lo, hi)
+    haloAll(b, haloDepth(b, P.edge), lo, HALO_ALPHA * a)
+    if done then return "still" end
+end
+
+-- Band: a steady lit band all round over a faint track.
+SIZES.band = { out = 0.08, thick = 0.10, track = 0.08 }
+function SIG.band(b, _, fade, lo, hi)
+    local P = SIZES.band
+    sigBand(b, P.out, P.thick)
+    sigOutline(b, P.track * fade, WHITE_RGB, WHITE_RGB)
+    sigOutline(b, 0.9 * fade, lo, hi)
+    return "still"
+end
+
+-- Recast: one fast comet round the edge, its tail in one color, its head the other.
+SIZES.chase = { out = 0.10, thick = 0.10, lap = 1.0, head = 0.50 }
+function SIG.chase(b, _, fade, lo, hi, _, age)
+    local P, still = SIZES.chase, sigStill()
+    sigBand(b, P.out, P.thick)
+    local head = (still and 0 or (age / P.lap) % 1) * b.glowAround
+    glowTrail(b, head, 0.5 * b.glowAround, 0.95 * fade, lo, hi)
+    glowDot(b, head, P.head * b.glowShort, hi, 0.8 * fade)
+    if still then return "still" end
+end
+
+-- Missing: a dashed outline standing still, breathing slowly.
+SIZES.dash = { out = 0.10, thick = 0.07, dash = 0.18, gap = 0.14, low = 0.35, high = 0.90, beat = 1.6 }
+function SIG.dash(b, _, fade, lo, hi, _, age)
+    local P, still = SIZES.dash, sigStill()
+    sigBand(b, P.out, P.thick)
+    local a = still and P.high or P.low + (P.high - P.low) * (0.5 - 0.5 * math.cos(age * TAU / P.beat))
+    local s = b.glowShort
+    sigDashes(b, P.dash * s, P.gap * s, 0, a * fade, lo, hi)
+    if still then return "still" end
+end
+
 -- Styles added by plugins (API AddGlowStyle): draw(g, at, lo, hi, size)
 -- with g's helpers below, which take distances as shares of the way round
 -- (clockwise from the top-left corner), so a style needs no sizes of its own.
@@ -925,12 +1263,26 @@ local function glowPlace(b)
     local f = b.glowFrame or b
     local w, h = f:GetWidth(), f:GetHeight()
     if type(w) ~= "number" or type(h) ~= "number" then return end
+    local signal = SIG[b.glowStyle]
+    if signal then
+        if w <= 0 or h <= 0 then return end
+        b.glowFW, b.glowFH, b.glowShort = w, h, math.min(w, h)
+        local lo, hi = b.glowColors[1], b.glowColors[2]
+        local done = signal(b, b.glowAt, b.glowFade, lo, hi, b.glowSize, b.glowAge or 0)
+        glowHideRest(b)
+        -- Standing still: the clock stops, what it drew stays, and the sizer
+        -- redraws it if the frame changes size.
+        if done == "still" then b.glowDriver:Hide() end
+        return
+    end
     -- Sized by what it's on (shape.scale), so it grows and shrinks with it.
     local sc = b.glowScale
     if sc then
         local short = math.min(w, h)
         b.glowThick = math.max(b.glowMinThick or 1, short * sc.thick)
         b.glowSize = short * sc.size
+        -- out: how far past the edge the band sits.
+        if type(sc.out) == "number" then b.glowInset = -short * sc.out end
     end
     local i, T = b.glowInset, b.glowThick
     local tl, tr, br, bl = glowCuts(b)
@@ -951,22 +1303,41 @@ local function glowPlace(b)
     glowHideRest(b)
 end
 
+-- The host keeps one pair table (and, for a single-color accent, its two
+-- colors), refilled each time: a glow is lit again on every target switch.
+local function glowSetColors(b, lo, hi)
+    local c = b.glowColorsKept
+    if not c then
+        c = {}
+        b.glowColorsKept = c
+    end
+    c[1], c[2] = lo, hi
+    b.glowColors = c
+end
+
 local function glowPaint(b)
     local lo, hi
     if CreateColor then lo, hi = Style.AccentPair() end
     if not lo then
         local r, g, bl = Style.Accent()
-        lo, hi = { r, g, bl }, { r, g, bl }
+        lo, hi = b.glowSolidLo or {}, b.glowSolidHi or {}
+        b.glowSolidLo, b.glowSolidHi = lo, hi
+        lo[1], lo[2], lo[3] = r, g, bl
+        hi[1], hi[2], hi[3] = r, g, bl
     end
-    b.glowColors = { lo, hi }
+    glowSetColors(b, lo, hi)
 end
 
 local function glowFadeTo(b, to, dur, done)
     local M = DUI.Motion
     -- A fade still running when the glow stops must not draw the lights again.
-    local function step(v)
-        b.glowFade = v
-        if b.glowDriver:IsShown() then glowPlace(b) end
+    local step = b.glowFadeStep
+    if not step then
+        step = function(v)
+            b.glowFade = v
+            if b.glowDriver:IsShown() then glowPlace(b) end
+        end
+        b.glowFadeStep = step
     end
     if M then M.Tween(b.glowDots, b.glowFade, to, dur, step, done)
     else step(to); if done then done() end end
@@ -981,12 +1352,16 @@ local function glowMake(b, opts)
     b.glowLayer, b.glowSub = (opts and opts.layer) or "BORDER", (opts and opts.sub) or 7
     b.glowInset, b.glowThick = px(on, 1), px(on, 3) - px(on, 1)
     b.glowAt, b.glowFade, b.glowLen = 0, 1, {}
-    b.glowDots, b.glowStrips = {}, {}
-    b.glowUse = { [b.glowDots] = 0, [b.glowStrips] = 0 }
+    b.glowDots, b.glowStrips, b.glowHaloEdges, b.glowHaloCorners = {}, {}, {}, {}
+    b.glowUse = { [b.glowDots] = 0, [b.glowStrips] = 0, [b.glowHaloEdges] = 0, [b.glowHaloCorners] = 0 }
     b.glowShown = {}
+    b.glowAge = 0
     -- The clock, a frame of its own so it stops with what it's on.
     local d = CreateFrame("Frame", nil, on)
-    d:SetScript("OnUpdate", function(_, dt)
+    d:SetScript("OnUpdate", function(self, dt)
+        -- The client can run a clock's update once more in the frame it was hidden.
+        if not self:IsShown() then return end
+        b.glowAge = b.glowAge + dt
         b.glowAt = (b.glowAt + dt / (W.GLOW_LAP[b.glowStyle] or W.GLOW.lap)) % 1
         glowPlace(b)
     end)
@@ -997,6 +1372,7 @@ local function glowMake(b, opts)
 end
 
 local function glowShow(b, live)
+    b.glowLive = live == true
     b.glowDriver:SetShown(live == true)
     if not live then
         -- End a hover fade left running, or it would leave the lights frozen.
@@ -1034,14 +1410,60 @@ end
 --           short side instead, following it as it resizes (thick is then the least)
 --   lo, hi  the two colors (default: the accent's ends)
 --   parent, layer, sub  where the textures go (read the first time only)
+--   scale.out  how far past the edge the band sits, a share of the short side
 -- They ease in when switched on and out when off; motion off keeps them away.
+-- A signal (style from W.SIGNALS) brings its own sizes and arrival instead:
+-- it starts at full strength (the caller fades its own frame), runs on square
+-- corners (cut and round are left out), draws its resting state with motion
+-- off, and goes away at once when switched off.
+local function signalAround(host, on, shape)
+    if not on then
+        if host.glowLive then glowShow(host, false) end
+        return
+    end
+    local style = shape.style
+    local fresh = not host.glowLive or host.glowStyle ~= style
+    host.glowStyle = style
+    local frame = shape.frame or host.glowFrame or host
+    host.glowFrame = frame
+    host.glowCut, host.glowCutTL, host.glowCutTR, host.glowCutBL, host.glowRound = 0, 0, 0, 0, nil
+    host.glowSize, host.glowScale = shape.size, nil
+    if shape.lo then glowSetColors(host, shape.lo, shape.hi or shape.lo) else glowPaint(host) end
+    if fresh then host.glowAge, host.glowAt = 0, 0 end
+    -- A light's fade still running would keep writing the strength.
+    if DUI.Motion then DUI.Motion.Tween(host.glowDots, host.glowFade, host.glowFade, 0) end
+    host.glowFade = 1
+    -- A still signal has no clock running, so this follows the frame's size.
+    local sizer = host.glowSizer
+    if not sizer then
+        sizer = CreateFrame("Frame", nil, host.glowOn)
+        sizer:SetScript("OnSizeChanged", function()
+            if host.glowLive and SIG[host.glowStyle] then glowPlace(host) end
+        end)
+        host.glowSizer = sizer
+    end
+    if sizer.glowOf ~= frame then
+        sizer.glowOf = frame
+        sizer:ClearAllPoints()
+        sizer:SetAllPoints(frame)
+    end
+    host.glowLive = true
+    host.glowDriver:Show()
+    glowPlace(host)
+end
+
 function W.GlowAround(host, on, shape)
     local M = DUI.Motion
-    local live = on and (not M or M.On())
+    local signal = shape and SIG[shape.style] ~= nil
+    if host.glowDriver and SIG[host.glowStyle] and (signal or not on) then
+        return signalAround(host, on, shape)
+    end
+    local live = on and (signal or not M or M.On())
     if not host.glowDriver then
         if not live then return end
         glowMake(host, shape)
     end
+    if signal then return signalAround(host, true, shape) end
     if not live then
         if not host.glowDriver:IsShown() then return end
         if M and M.On() then
@@ -1068,7 +1490,7 @@ function W.GlowAround(host, on, shape)
     -- the frame's short side, read every frame.
     host.glowScale = type(shape.scale) == "table" and shape.scale or nil
     host.glowMinThick = shape.thick
-    if shape.lo then host.glowColors = { shape.lo, shape.hi or shape.lo } else glowPaint(host) end
+    if shape.lo then glowSetColors(host, shape.lo, shape.hi or shape.lo) else glowPaint(host) end
     if not host.glowDriver:IsShown() or host.glowFade < 1 then
         if not host.glowDriver:IsShown() then host.glowFade = 0 end
         glowShow(host, true)
@@ -2028,8 +2450,9 @@ end
 -- the sorted column in the accent with a chevron (up ascending, down
 -- descending), with a faint rule underneath. Color changes ease FAST.
 -- cols: { { id, text, width (px) or fill = true, justify = "LEFT"|"RIGHT",
--- sort = true } }. Clicking a sortable column calls onSort(id, descending):
--- a new column starts ascending, the same one flips. head:SetSort(id,
+-- sort = true, highFirst = true } }. Clicking a sortable column calls
+-- onSort(id, descending): a new column starts ascending (descending with
+-- highFirst: levels, where the best comes first), the same one flips. head:SetSort(id,
 -- descending) paints without calling back. head:Layout(width) places the
 -- labels and returns { [id] = { x, w } }. Fill columns split the leftover
 -- width and the last one takes the rounding. head.cells[id] is the button
@@ -2099,7 +2522,8 @@ function W.ColumnHead(parent, cols, onSort)
         cell:SetScript("OnLeave", function(self) if col.sort then ease(self, "over", 0) end end)
         cell:SetScript("OnClick", function()
             if not col.sort then return end
-            local desc = head.sortId == col.id and not head.descending
+            local desc
+            if head.sortId == col.id then desc = not head.descending else desc = col.highFirst == true end
             head:SetSort(col.id, desc)
             if DUI.Sound then DUI.Sound.Play("click") end
             if onSort then onSort(col.id, desc) end
@@ -2352,8 +2776,8 @@ function W.DayBars(parent, h, opts)
         c.fill:SetVertexColor(1, 1, 1, 1)
         if c.fill.SetGradient and CreateColor then
             -- bright end away from the middle line
-            if v > 0 then c.fill:SetGradient("VERTICAL", CreateColor(a[1], a[2], a[3], 1), CreateColor(b[1], b[2], b[3], 1))
-            else c.fill:SetGradient("VERTICAL", CreateColor(b[1], b[2], b[3], 1), CreateColor(a[1], a[2], a[3], 1)) end
+            if v > 0 then Style.Gradient(c.fill, "VERTICAL", a[1], a[2], a[3], 1, b[1], b[2], b[3], 1)
+            else Style.Gradient(c.fill, "VERTICAL", b[1], b[2], b[3], 1, a[1], a[2], a[3], 1) end
         else
             c.fill:SetVertexColor(b[1], b[2], b[3], 1)
         end
@@ -3098,6 +3522,18 @@ local function dismiss()
     if type(o) == "table" and o.dropdown and DUI.Sound then DUI.Sound.Play("dismiss") end
 end
 
+-- A picked row: the pick runs first and the menu closes after it. Hiding the
+-- pressed row before the pick lost the click, and the game then refused the
+-- calls that need one (adding a friend: "the game blocked UNKNOWN()"). A pick
+-- that opens another menu (a submenu) keeps that one open.
+local function pickAndClose(pick, key)
+    local serial = open.serial
+    open.picking = true
+    DUI.SafeCall(pick, key)
+    open.picking = nil
+    if open.serial == serial then W.CloseMenu() end
+end
+
 local function buildMenu()
     catcher = CreateFrame("Button", nil, UIParent)
     catcher:SetAllPoints(UIParent)
@@ -3239,8 +3675,7 @@ local function makeRow(i)
             if open.keys == keys then drawMenu() end
             return
         end
-        W.CloseMenu()
-        open.onPick(self.key)
+        pickAndClose(open.onPick, self.key)
     end)
     -- Live preview of each choice on hover.
     r:SetScript("OnEnter", function(self)
@@ -3426,6 +3861,7 @@ function W.OpenMenu(owner, keys, values, current, onPick, width, opts)
         owner = cursorSpot
     end
     open.keys, open.values, open.current, open.onPick, open.opts = keys, values, current, onPick, opts
+    open.serial = (open.serial or 0) + 1
     open.armed = nil
     -- Open with the current choice in view.
     open.offset = 0
@@ -3472,7 +3908,9 @@ function W.OpenMenu(owner, keys, values, current, onPick, width, opts)
     end
     -- Opened fresh, it slides out of the owner while fading in. Redrawn while
     -- already open (a menu of switches), it stays put.
-    local fresh = not catcher:IsShown() or W.menuOwner ~= owner
+    -- Opened from a pick, the old menu is still up until the pick ends: it
+    -- counts as fresh, as it did when the old one closed first.
+    local fresh = open.picking or not catcher:IsShown() or W.menuOwner ~= owner
     catcher:Show()
     DUI.Win.KeysOn(catcher, true)
     DUI.Motion.EscapeShown(catcher.escape, true)
@@ -3887,7 +4325,7 @@ function W.GradientPair(parent, row, get, set, preview)
         if preview then a, b = preview() end
         f.preview:SetVertexColor(1, 1, 1, 1)
         if CreateColor and f.preview.SetGradient then
-            f.preview:SetGradient("HORIZONTAL", CreateColor(a[1], a[2], a[3], 1), CreateColor(b[1], b[2], b[3], 1))
+            Style.Gradient(f.preview, "HORIZONTAL", a[1], a[2], a[3], 1, b[1], b[2], b[3], 1)
         end
     end
     return f
@@ -4952,6 +5390,7 @@ end
 -- input = { initial, hint, empty, locked }: a text box. onYes gets its trimmed
 --   text and isn't called when it's empty unless `empty`; `locked` keeps the
 --   text as given, selected, for copying.
+--   `links`: a Shift-clicked item, quest or spell goes into it (a whisper).
 -- money = { initial, empty }: gold, silver and copper boxes (W.Coins) instead.
 --   onYes gets the copper and isn't called for none unless `empty`.
 -- owner: the box sits over this region (the money it asks about) instead of
@@ -5101,6 +5540,11 @@ local function askBuild()
         local onKey = s and s.input and s.input.onKey
         if type(onKey) == "function" then DUI.SafeCall(onKey, box, key) end
     end)
+    -- input.links: a Shift-clicked item or quest goes into the box (a whisper).
+    DUI.LinkBox(f.input, function()
+        local s = f.spec
+        return s ~= nil and s.input ~= nil and s.input.links == true
+    end)
     f.coins = W.Coins(f.host, { onEnter = function() askAnswer(true) end, onEscape = function() askAnswer(false) end })
     f.coins:Hide()
     f.foot = Win.Parts.Footer(f.host)
@@ -5242,9 +5686,10 @@ end)
 -- A one-line text prompt (a name, a rename, a search) in the question box.
 -- onAccept gets the trimmed text, never empty unless opts.empty, inside the
 -- click (friend invites and broadcasts refuse to run from a timer).
+-- opts: empty, onKey(box, key), links (see W.Ask's input).
 function W.Prompt(text, initial, onAccept, opts)
     W.Ask({ key = "prompt", text = text, yes = ACCEPT or L["Accept"], no = CANCEL or L["Cancel"],
-        input = { initial = initial, empty = opts and opts.empty, onKey = opts and opts.onKey },
+        input = { initial = initial, empty = opts and opts.empty, onKey = opts and opts.onKey, links = opts and opts.links },
         onYes = onAccept })
 end
 

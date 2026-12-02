@@ -50,6 +50,19 @@ function Rich.Filled(tip, data)
     Rich.Hook(tip)
     local s = stateOf(tip)
     s.data, s.dirty, s.refill = data, true, true
+    s.filling = Rich.CompareFill(tip)
+end
+
+-- The game fills a compare tooltip in append mode (TooltipComparisonManager):
+-- ProcessInfo shows it right after the item's lines, the stat changes come
+-- after that, and SetShown ends the fill. Building at that first Show built
+-- every compare card twice, and the second build could never be skipped as a
+-- refill of the same lines: moving from item to item with Shift held lost
+-- frames. A fill like that is built at its SetShown, or at the next update.
+function Rich.CompareFill(tip)
+    if type(tip.CompareHeader) ~= "table" then return false end
+    local info = rawget(tip, "processingInfo")
+    return type(info) == "table" and info.append == true
 end
 
 -- Emptied for new content: rebuilt from whatever comes next, data or not (an
@@ -57,7 +70,7 @@ end
 function Rich.Cleared(tip)
     local s = state[tip]
     if s then
-        s.data, s.dirty = nil, true
+        s.data, s.dirty, s.filling = nil, true, false
         if s.pieces then
             for k in pairs(s.pieces) do s.pieces[k] = nil end
         end
@@ -110,10 +123,11 @@ local function caughtUp(tip, s)
     if n ~= s.lines then return Rich.Build(tip) end
     Panel.Mute(p)
 end
-local function nativeShown(tip)
+local function nativeShown(tip, ended)
     if not Rich.On(tip) then return end
     local s = state[tip]
-    if s and tip:IsShown() then
+    if s and ended then s.filling = false end
+    if s and tip:IsShown() and not s.filling then
         if s.dirty then DUI.SafeCall(Rich.Build, tip) else DUI.SafeCall(caughtUp, tip, s) end
     end
     if ns.Tooltip.Muted(tip) and not holding then
@@ -127,7 +141,7 @@ function Rich.Hook(tip)
     hooked[tip] = true
     hooksecurefunc(tip, "Show", nativeShown)
     hooksecurefunc(tip, "SetShown", function(self, on)
-        if not isSecret(on) and on then nativeShown(self) end
+        if not isSecret(on) and on then nativeShown(self, true) end
     end)
     hooksecurefunc(tip, "SetAlpha", function(self, a)
         if holding or not ns.Tooltip.Muted(self) then return end
@@ -147,6 +161,7 @@ function Rich.Shown(tip)
     if s and s.hiddenAt == GetTime() and s.kind ~= "unit" and Rich.Kind(s.data) == s.kind then
         Panel.KeepSize(Panel.Get(tip))
     end
+    if s and s.filling then return end
     if s and s.dirty then Rich.Build(tip) end
     local p = Panel.Get(tip)
     if p and p:IsShown() then Panel.Fit(p) end
@@ -160,6 +175,7 @@ Rich.BAR_EVERY = 0.1
 function Rich.Step(tip)
     local s = state[tip]
     if not s then return end
+    s.filling = false
     if s.dirty then return Rich.Build(tip) end
     local Pill = ns.RichPill
     if s.unit or s.world then
@@ -280,11 +296,7 @@ function Rich.Light(tip, data, kind)
             if type(lo) == "table" and type(hi) == "table" then return { hi, lo } end
         end
     end
-    local lo, hi = Style.AccentPair()
-    if lo then return { lo, hi } end
-    local r, g, b = Style.Accent()
-    local a, z = DUI.Gradients.PairFrom({ r, g, b })
-    return { z, a }
+    return Tip.AccentLight()
 end
 
 -- Which card a data type gets (its widest size and light).
@@ -651,6 +663,107 @@ function Rich.WorldThing(data)
     return t == (E and E.Corpse or 3) or t == (E and E.Object or 4)
 end
 
+-- What a unit's or a spell's card shows that isn't in its lines (a target, a
+-- reaction, a level, buffs, a cooldown), read into one reused flat list. A
+-- refill with the same lines and the same of these is the same card. Nothing
+-- secret is kept or compared: one makes the card build again as before.
+local extra, extraN, extraPlain = {}, 0, true
+local function put(v)
+    extraN = extraN + 1
+    if isSecret(v) then
+        extraPlain = false
+        v = nil
+    end
+    extra[extraN] = v
+end
+
+function Rich.UnitExtras(unit, add)
+    local G = DUI.Gradients
+    add(unit)
+    add(UnitGUID(unit))
+    add(UnitLevel("player"))
+    add(UnitLevel(unit))
+    -- The level's color is how hard the unit is for you, which the server answers.
+    local diff = C_PlayerInfo and C_PlayerInfo.GetContentDifficultyCreatureForPlayer
+    if diff then
+        local ok, d = pcall(diff, unit)
+        add(ok and d or nil)
+    end
+    -- The light, the bar and the face's pair: class, reaction or tapped.
+    add(G and G.KeyFor(unit) or nil)
+    add(UnitReaction(unit, "player"))
+    add(UnitClassification(unit))
+    add(UnitIsDead(unit))
+    -- The name as the header writes it (a player's last name is the second value).
+    local first, last = UnitFullName(unit)
+    add(first)
+    add(last)
+    local kind, kindID = UnitCreatureType(unit)
+    add(kind)
+    add(kindID)
+    add((select(2, UnitPowerType(unit))))
+    local target = unit .. "target"
+    local there = UnitExists(target)
+    add(there)
+    if not isSecret(there) and there == true then
+        add(UnitGUID(target))
+        add((UnitName(target)))
+        add(UnitReaction(target, "player"))
+    end
+    local player = UnitIsPlayer(unit)
+    add(player)
+    if isSecret(player) or player ~= true then return end
+    local Tip, Players = ns.Tooltip, ns.RichPlayers
+    local guild, rank = Tip.GuildOf(unit)
+    add(guild)
+    add(rank)
+    add(Tip.ZoneOf(unit))
+    add(Players.ItemLevel(unit))
+    add(Players.SpecOrClass(unit))
+    add((UnitRace(unit)))
+    add((UnitFactionGroup(unit)))
+    local cfg = Tip.Config()
+    local friend = UnitIsFriend("player", unit)
+    local wanted = cfg and cfg.buffs and not InCombatLockdown() and not isSecret(friend) and friend == true or false
+    add(wanted)
+    if wanted then
+        local icons, count = Tip.BuffList(unit)
+        add(count)
+        for i = 1, icons and count or 0 do add(icons[i]) end
+    end
+end
+
+-- Reads the extras for this build; false when any of them is secret.
+local function readExtras(tip, s, kind, unit)
+    extraN, extraPlain = 0, true
+    if unit then
+        Rich.UnitExtras(unit, put)
+    elseif kind == "spell" then
+        ns.RichSpells.Extras(tip, s.data, put)
+    end
+    return extraPlain
+end
+
+local function sameExtras(seen)
+    if seen.extraN ~= extraN then return false end
+    local list = seen.extra
+    for i = 1, extraN do
+        if list[i] ~= extra[i] then return false end
+    end
+    return true
+end
+
+local function keepExtras(seen, ok)
+    if not ok then
+        seen.extraN = nil
+        return
+    end
+    local list = seen.extra or {}
+    seen.extra = list
+    for i = 1, extraN do list[i] = extra[i] end
+    seen.extraN = extraN
+end
+
 function Rich.Build(tip)
     local s = stateOf(tip)
     s.dirty = false
@@ -689,14 +802,21 @@ function Rich.Build(tip)
     if fromUnit then n, lines, secret = 0, NO_LINES, false end
     s.seen = s.seen or {}
     -- A refill with the very same lines as the card shows (an item's, every
-    -- 0.2 s): nothing to build. Rebuilding made heaps of garbage and the game
-    -- stalled to clear it. Never for a unit or a spell: their cards also show
-    -- things not in their lines (a target, a reaction, a cooldown). A bag slot's
-    -- refill hides the tooltip and shows it again in one frame: the card it had
-    -- comes back as it was.
+    -- 0.2 s, an action button's spell, a unit frame's unit): nothing to build.
+    -- Rebuilding made heaps of garbage and the game stalled to clear it. A
+    -- unit's or a spell's card also shows things not in its lines, so those
+    -- must match too (readExtras). A recipe's card counts the reagents in the
+    -- bags and is built again when a count changes. A bag slot's refill hides the tooltip
+    -- and shows it again in one frame: the card it had comes back as it was.
+    local extrasOK = not secret and not fromUnit and readExtras(tip, s, kind, unit)
     local back = not p:IsShown() and s.cardUp and s.hiddenAt == GetTime() and s.was
-    if refill and not unit and kind ~= "spell" and not secret and kind == lastKind and (p:IsShown() or back) and not p.chrome
-        and Read.Same(s.seen, n, lines) then
+    local canSkip = refill and not secret and not fromUnit and kind == lastKind and not p.chrome
+        and (p:IsShown() or (back and not unit and kind ~= "spell"))
+    if canSkip and (unit or kind == "spell") then
+        canSkip = extrasOK and sameExtras(s.seen)
+            and (unit ~= nil or (lastSpell ~= nil and ns.RichSpells.SameCounts(lastSpell)))
+    end
+    if canSkip and Read.Same(s.seen, n, lines) then
         s.spell = lastSpell
         if back then
             s.swept, s.key, s.spell = back.swept, back.key, back.spell
@@ -708,9 +828,11 @@ function Rich.Build(tip)
         s.lines = tip.NumLines and tip:NumLines() or 0
         if isSecret(s.lines) then s.lines = nil end
         Panel.Mute(p)
+        if unit then showBar(tip, false) end
         return
     end
     if secret then s.seen.n = nil else Read.Keep(s.seen, n, lines) end
+    keepExtras(s.seen, extrasOK)
     local light, fade = Rich.Light(tip, s.data, kind)
     -- Other addons' lines: everything after the data's own (an addon's own
     -- tooltip with no data has none). Read before the card, which places them;

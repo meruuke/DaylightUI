@@ -62,6 +62,8 @@ Search.KEYWORDS = {
     soulbound = function(f) return f.bound == true end,
     set = function(f) return f.inSet == true end,
     locked = function(f) return f.locked == true end,
+    -- A quest item no quest still needs (QuestNeed.lua).
+    done = function(f) return f.questDone == true end,
     -- Clams, lockboxes, bags of loot: anything the game opens with a right-click.
     open = function(f) return f.openable == true end,
 }
@@ -73,6 +75,8 @@ end
 do
     local open = string.lower(L["open"])
     if open ~= "open" and not K[open] then K[open] = K.open end
+    local done = string.lower(L["done"])
+    if done ~= "done" and not K[done] then K[done] = K.done end
 end
 
 -- The game's own names for item types and equip slots work as keywords too,
@@ -208,6 +212,7 @@ function Search.Tip(tip)
     row(L["Binding"], string.format(L["boe (binds on equip), bou (binds on use), %s"], W.soulbound))
     row(L["Equipment set"], string.format(L["%s, or the set's name"], W.set))
     row(LOCKED or L["Locked"], W.locked)
+    row(L["Quest items no quest needs"], L["done"])
     row(QUALITY or L["Quality"], list(W.poor, W.common, W.uncommon, W.rare, W.epic, W.legendary))
     row(L["Compare"], list("q>" .. W.rare, "q>=" .. W.uncommon, "q<" .. W.epic))
     row(L["Item level"], "ilvl>20, ilvl<=10, ilvl20-30")
@@ -446,29 +451,70 @@ function Search.FromSyndicator(text)
     return table.concat(any, " | "), dropped
 end
 
--- Facts about the item in a slot, for matching. Cat.Facts adds to the same
--- table for groups, so item info is read once for both. quest is the slot's
--- quest info if the caller already has it.
-function Search.Facts(bag, slot, info, quest)
-    local f = { quality = info.quality, name = info.itemName, bound = info.isBound == true, link = info.hyperlink,
-                openable = info.hasLoot == true, itemID = info.itemID, bag = bag }
-    f.locked = ns.Categories ~= nil and ns.Categories.IsLocked(info.itemID)
+-- What the game says about an item itself (not its slot): read once per link
+-- and kept, since a categories layout asks for every slot each time the bags
+-- change. Only answers from a loaded item are kept; one still loading is read
+-- again next time. Dropped whole past ITEM_FACTS_MAX links.
+Search.ITEM_FACTS_MAX = 4000
+local itemFacts, itemFactsN = {}, 0
+local scratchFacts = {}
+
+-- Kept by item id, then link: the link alone would do in game, but both cost no string.
+local function itemFactsOf(info)
+    local id1, key = info.itemID or false, info.hyperlink or info.itemID
+    local byLink = itemFacts[id1]
+    local c = key ~= nil and byLink and byLink[key]
+    if c then return c end
+    c = scratchFacts
+    wipe(c)
     local id = info.itemID or info.hyperlink
     if id and C_Item and C_Item.GetItemInfoInstant then
         local ok, _, _, _, equipLoc, _, classID, subClassID = pcall(C_Item.GetItemInfoInstant, id)
-        if ok then f.classID, f.subClassID, f.equipLoc = classID, subClassID, equipLoc end
+        if ok then c.instant, c.classID, c.subClassID, c.equipLoc = true, classID, subClassID, equipLoc end
     end
-    if not f.name and info.hyperlink then f.name = string.match(info.hyperlink, "%[(.-)%]") end
+    local loaded = false
     if C_Item and C_Item.GetItemInfo and (info.hyperlink or info.itemID) then
         local ok, name, _, _, _, _, _, _, maxStack, _, _, _, _, _, bindType, _, _, reagent = pcall(C_Item.GetItemInfo, info.hyperlink or info.itemID)
         if ok then
-            f.name = f.name or name
-            f.craftingReagent = reagent == true
-            if type(maxStack) == "number" then f.maxStack = maxStack end
-            if type(bindType) == "number" then f.bindType = bindType end
+            c.info, c.name, c.reagent = true, name, reagent == true
+            if type(maxStack) == "number" then c.maxStack = maxStack end
+            if type(bindType) == "number" then c.bindType = bindType end
+            loaded = name ~= nil and c.maxStack ~= nil
         end
     end
-    if f.classID == C.weapon or f.classID == C.armor then f.itemLevel = DaylightUI.ItemLevel(info.hyperlink or info.itemID) end
+    if c.classID == C.weapon or c.classID == C.armor then c.itemLevel = DaylightUI.ItemLevel(info.hyperlink or info.itemID) end
+    if loaded and key ~= nil then
+        if itemFactsN >= Search.ITEM_FACTS_MAX then wipe(itemFacts); itemFactsN = 0 end
+        local keep = {}
+        for k, v in pairs(c) do keep[k] = v end
+        byLink = byLink or {}
+        itemFacts[id1] = byLink
+        byLink[key] = keep
+        itemFactsN = itemFactsN + 1
+        return keep
+    end
+    return c
+end
+
+-- Facts about the item in a slot, for matching. Cat.Facts adds to the same
+-- table for groups, so item info is read once for both. quest is the slot's
+-- quest info if the caller already has it. into: a table to fill again instead
+-- of a new one (a layout keeps one per slot).
+function Search.Facts(bag, slot, info, quest, into)
+    local f = into or {}
+    if into then wipe(into) end
+    f.quality, f.name, f.bound, f.link = info.quality, info.itemName, info.isBound == true, info.hyperlink
+    f.openable, f.itemID, f.bag = info.hasLoot == true, info.itemID, bag
+    f.locked = ns.Categories ~= nil and ns.Categories.IsLocked(info.itemID)
+    local c = itemFactsOf(info)
+    if c.instant then f.classID, f.subClassID, f.equipLoc = c.classID, c.subClassID, c.equipLoc end
+    if not f.name and info.hyperlink then f.name = string.match(info.hyperlink, "%[(.-)%]") end
+    if c.info then
+        f.name = f.name or c.name
+        f.craftingReagent = c.reagent
+        f.maxStack, f.bindType = c.maxStack, c.bindType
+    end
+    f.itemLevel = c.itemLevel
     if C_Container.GetContainerItemEquipmentSetInfo then
         local ok, yes, names = pcall(C_Container.GetContainerItemEquipmentSetInfo, bag, slot)
         f.inSet = ok and yes == true
@@ -479,6 +525,8 @@ function Search.Facts(bag, slot, info, quest)
         quest = qok and q or nil
     end
     if type(quest) == "table" then f.questItem = quest.isQuestItem == true or quest.questID ~= nil end
+    -- Another character's saved bags are never judged by this character's quests.
+    f.questDone = not ns.Saved.Is(bag) and ns.QuestNeed.Done(info.itemID, f.name, quest, f.bindType)
     return f
 end
 

@@ -26,9 +26,10 @@ Donators.LIST = {
     "InventorOfTrees",
     "Allkamet",
     "Torrent",
-    "Somebody",
     "SPARQ",
+    "Plank",
     "Pownzerfaust",
+    "Michelle",
     "Tih Tahz",
     "qiba",
     "Thorvald87",
@@ -39,6 +40,7 @@ Donators.LIST = {
     "Jin Rahk",
     "Vlora",
     "scoobydoomh",
+    "Ben",
     "tanglies",
     "Webster Wyrmcrest",
     "Alcasan",
@@ -82,6 +84,8 @@ Donators.LIST = {
     "Talair Duskwind",
     "Valadeus",
     "Saint",
+    "Bruno",
+    "NorthernApe",
     "HappyS",
     "ramnokri",
     "Shady",
@@ -101,6 +105,7 @@ Donators.LIST = {
     "Doyal_Christopher",
     "Caucherman",
     "Gutrush",
+    "Charles",
     "ElJakeo",
     "Oliver",
     "Karchedon",
@@ -113,6 +118,7 @@ Donators.LIST = {
     "Daniel",
     "Dragon Slayer",
     "Auld Gadgie",
+    "Zak",
     "Serzhyk",
 }
 
@@ -150,6 +156,8 @@ Donators.MONTHLY = {
     "Owen",
     "AJ",
     "Valadeus",
+    "Plank",
+    "Bruno",
 }
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"

@@ -2301,6 +2301,79 @@ T.test("skins: the game menu's header title goes in the title row", function()
     T.eq(title.__font[1], DaylightUI.Style.FONT, "our font")
 end)
 
+-- The game menu takes its buttons from a pool (MainMenuFrameTemplates.lua),
+-- made the first time the menu needs them: on its OnShow, and again on its
+-- OnEvent (STORE_STATUS_CHANGED, TRIAL_STATUS_UPDATE) while it's open. The
+-- skin's pass waited out any fight, so a menu first opened in combat showed the
+-- game's plain red buttons, as did a button the pool made while it was open.
+local function pooledMenu()
+    local f = window("GameMenuFrame")
+    f.TitleContainer = nil
+    f.Header = CreateFrame("Frame", nil, f)
+    f.Header.Text = f.Header:CreateFontString()
+    local pool, want = {}, 3
+    function f:InitButtons()
+        for i = 1, want do
+            if not pool[i] then
+                pool[i] = button(nil, self)
+                pool[i]:SetSize(200, 36)
+            end
+            pool[i]:GetFontString():SetText("Button " .. i)
+            pool[i]:Show()
+        end
+    end
+    f:SetScript("OnShow", function(self) self:InitButtons() end)
+    f:SetScript("OnEvent", function(self) self:InitButtons() end)
+    f:Hide()
+    return pool, function(n) want = n end
+end
+
+T.test("skins: the game menu's buttons are dressed when it's first opened in a fight", function()
+    local pool
+    login(function() pool = pooledMenu() end)
+    local Kit = stub.skins.Kit
+    T.truthy(Kit.ShellOf(GameMenuFrame), "the menu itself is dressed at login")
+    stub.EnterCombat()
+    GameMenuFrame:Show()
+    stub.RunTimers()
+    T.eq(#pool, 3)
+    for i, b in ipairs(pool) do T.truthy(Kit.ButtonOf(b), "button " .. i .. " in the Daylight look, in the fight") end
+    stub.LeaveCombat()
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+T.test("skins: a game menu button the pool makes while the menu is open gets dressed", function()
+    local pool, setWant
+    login(function() pool, setWant = pooledMenu() end)
+    local Kit = stub.skins.Kit
+    GameMenuFrame:Show()
+    stub.RunTimers()
+    T.truthy(Kit.ButtonOf(pool[3]), "the first ones dressed")
+    setWant(4)
+    GameMenuFrame:GetScript("OnEvent")(GameMenuFrame, "STORE_STATUS_CHANGED")
+    stub.RunTimers()
+    T.truthy(Kit.ButtonOf(pool[4]), "the new one too")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- Any other window opened in a fight waits for it to end, then is dressed if
+-- it's still open, rather than staying plain until it's opened again.
+T.test("skins: a window opened in a fight is dressed once the fight ends", function()
+    login()
+    local Kit, f = stub.skins.Kit, TradeFrame
+    f:Hide()
+    stub.EnterCombat()
+    local b = button(nil, f)
+    b:SetSize(120, 22)
+    f:Show()
+    stub.RunTimers()
+    T.falsy(Kit.ButtonOf(b), "left alone in the fight")
+    stub.LeaveCombat()
+    stub.RunTimers()
+    T.truthy(Kit.ButtonOf(b), "dressed after it, still open")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
 -- The controller's focus glow on the game menu (FrameGlowMixin): its piece
 -- around the dialog header framed nothing once the header was gone, and the
 -- game set the glow's opacity and color only when the setting changed, so after
@@ -3614,6 +3687,47 @@ T.test("skins: a menu row whose glow has a secret height is checked without comp
         return realType(v)
     end
     local ok, err = pcall(tick, holder, 0.2)
+    _G.type, _G.issecretvalue = realType, realCheck
+    T.truthy(ok, tostring(err))
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
+
+-- A row showing a secret (a name in a dungeon) reads its text color back as
+-- secret too. A player got "attempt to perform arithmetic on local 'a' (a
+-- secret number value)" from the menu's color check.
+T.test("skins: a menu row with a secret text color is left as it is", function()
+    local callbacks = {}
+    login(function()
+        _G.EventRegistry = {
+            RegisterCallback = function(_, event, fn, owner) callbacks[event] = function(...) fn(owner, ...) end end,
+        }
+    end)
+    local Kit = stub.skins.Kit
+    local menu = CreateFrame("Frame", nil, UIParent)
+    menu.bg = menu:CreateTexture()
+    local row = CreateFrame("Button", nil, menu)
+    local fs = row:CreateFontString()
+    fs:SetTextColor(0.5, 0.5, 0.5)
+    fs:SetText(stub.Secret("Someone"))
+    -- In game a secret number answers type() with "number" and only errors
+    -- when used, so make the fake one answer the same way here.
+    local realType, realCheck = type, issecretvalue
+    local function fake(v) return realType(v) == "table" and rawget(v, "__secret") == true end
+    _G.issecretvalue = fake
+    _G.type = function(v)
+        local inner = v
+        while fake(inner) do inner = rawget(inner, "__value") end
+        if fake(v) and realType(inner) == "number" then return "number" end
+        return realType(v)
+    end
+    local ok, err = pcall(function()
+        callbacks["MenuProxy.OnShow"](menu)
+        stub.RunTimers()
+        local holder
+        for _, c in ipairs({ menu:GetParent():GetChildren() }) do if Kit.ShellOf(c) then holder = c end end
+        local tick = holder and holder.__scripts and holder.__scripts.OnUpdate
+        if tick then tick(holder, 0.2) end
+    end)
     _G.type, _G.issecretvalue = realType, realCheck
     T.truthy(ok, tostring(err))
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))

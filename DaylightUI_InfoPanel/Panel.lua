@@ -84,6 +84,13 @@ end
 Panel.holder = CreateFrame("Frame", "DaylightUIInfoPanel", UIParent)
 Panel.panel = CreateFrame("Frame", "DaylightUIInfoPanelBody", Panel.holder)
 
+-- Plugins paint the panel ("infopanel" kind, API.md): one frame, the holder.
+local R = DUI.APIReport
+function Panel.ApiOwned(part) return R ~= nil and R.Owned("infopanel", part) end
+function Panel.ApiPainted(info)
+    if R and R.Painting("infopanel") then R.Painted("infopanel", Panel.holder, info) end
+end
+
 -- The fold tabs show while the mouse is near. One shared check every
 -- HOVER_EVERY s covers all shown tabs, plus an immediate check when one shows.
 Panel.HOVER_EVERY = 0.05
@@ -160,8 +167,8 @@ function Panel.Build(mod)
     arrow:SetScript("OnClick", function()
         DUI:Set("InfoPanel", "meter.enabled", not mod.db.meter.enabled)
         -- A setting change waits for the fight to end, but the meter is wanted
-        -- right now. Laying out the meters alone is safe in combat: it runs
-        -- each time a fight starts.
+        -- right now. The meters alone are laid out at once, unless the panel
+        -- is protected in a group (ns.RefreshMeters waits then).
         if InCombatLockdown() then ns.RefreshMeters(mod) end
     end)
     arrow:SetScript("OnEnter", function(self) self.icon:SetVertexColor(Style.Accent()) end)
@@ -204,6 +211,10 @@ function Panel.Build(mod)
         { bottom = true })
     DUI.Movers.Register(xp, "infopanel.xp", "Experience Bar", Panel.xpDefault)
     Panel.BuildXPGrip(xp, mod)
+    if R then
+        Panel.mod = mod
+        R.Made("infopanel", holder)
+    end
 end
 
 -- Bottom-right resize grip for a meter window, shown only while unlocked.
@@ -315,6 +326,28 @@ function Panel.BuildXPGrip(xp, mod)
         DUI:Set("InfoPanel", "xp.height", h)
     end, function() return ns.XP.vertical end)
     DUI.On("UnlockChanged", function() Panel.UpdateXPGrip(mod.db) end)
+end
+
+if R then
+    R.Parts("infopanel", function()
+        local Map, Bar = ns.Minimap, ns.DataBar
+        local buttons = {}
+        for _, d in pairs(Map.Dressed and Map.Dressed() or {}) do
+            buttons[d.kind or (#buttons + 1)] = { case = d.shell, glyph = d.glyph }
+        end
+        local function text(f) return f and f.text end
+        return {
+            body = Style.GetShell(Panel.panel), xpBox = Panel.xp and Style.GetShell(Panel.xp),
+            meterBox = Panel.meterBox and Style.GetShell(Panel.meterBox),
+            dataBox = Panel.dataBox and Style.GetShell(Panel.dataBox),
+            meterWindow = Panel.meterFrame and Style.GetShell(Panel.meterFrame),
+            arrow = Panel.arrow, ring = Map.ring and Map.ring.tex, north = Map.ring and Map.ring.north,
+            buttons = buttons, location = text(Map.location), clock = text(Map.clock), fps = text(Map.fps),
+            coords = text(Map.coords),
+            dataBar = Bar.body and { body = Style.GetShell(Bar.body), line = Bar.line, light = Bar.light, tab = Bar.tab },
+        }
+    end)
+    R.Repainter("infopanel", function() if Panel.mod then ns.Refresh(Panel.mod) end end)
 end
 
 function Panel.UpdateXPGrip(db)
@@ -580,6 +613,10 @@ function Panel.Layout(db)
         panelH = (T + pad) + map + (stripOn and (pad + dataH) or (T + pad))
         meterH = panelH - 2 * (T + pad)
     end
+    -- The panel's height at rest: the map and its texts, never the meter sliding
+    -- out of its top or bottom. The chat's "match the info panel" size follows
+    -- this, so the chat stays put while the meter comes and goes.
+    local rest = (mapOn or stripOn or (m.enabled == true and not detached)) and panelH or 0
     local xpDetached = db.xp.detached
     -- Free to move, it's no longer part of the panel's own size.
     local xpH = (db.xp.enabled and not xpDetached) and (db.xp.height + 2 * xT) or 0
@@ -827,8 +864,16 @@ function Panel.Layout(db)
     Panel.lastMapOn = mapOn
     Panel.SetBare(bare, glide and Panel.placed == true)
     Panel.SlideMeter(meterIn and 1 or 0, glide)
+    if rest ~= Panel.rest then
+        Panel.rest = rest
+        DUI.Fire("InfoPanelRestChanged")
+    end
     return xT
 end
+
+-- The panel's resting height (its own units), 0 while it has nothing to show.
+function Panel.Rest() return Panel.rest or 0 end
+DUI.InfoPanelRest = Panel.Rest
 
 -- Places the fold tab tucked behind the panel's border. `out` pushes it further
 -- out when the threat meter covers that edge.
@@ -1109,6 +1154,15 @@ end
 -- Apply of the minimap, data texts and XP bar re-registers events and
 -- requests the guild roster, so it's skipped here.
 function ns.RefreshMeters(mod)
+    -- In a group the minimap holds the game's protected pieces, which makes the
+    -- panel around it protected: mid-fight its size can't change, so the meters
+    -- are laid out once the fight ends. A fight's start is fine (it comes just
+    -- before the lockdown), which is when the meter usually slides out.
+    local h = Panel.holder
+    if InCombatLockdown() and h and h:IsProtected() then
+        DUI.AfterCombat(function() ns.RefreshMeters(mod) end, "infopanel:meters")
+        return
+    end
     local db = mod.db
     Panel.Layout(db)
     DUI.SafeCall(ns.Meter.Apply, db.meter)
@@ -1133,6 +1187,7 @@ function ns.Refresh(mod)
     DUI.SafeCall(ns.DataTexts.Apply, db.data)
     DUI.SafeCall(ns.DataBar.Apply, db)
     DUI.SafeCall(ns.Tracker.Apply, db.tracker)
+    Panel.ApiPainted()
 end
 
 -- ---------------------------------------------------------------------

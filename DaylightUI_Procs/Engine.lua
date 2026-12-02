@@ -57,19 +57,21 @@ end
 
 -- Reads -------------------------------------------------------------------
 
--- Each spell is read once per check, however many procs look at it.
-local readAt, ctCache, costCache = 0, {}, {}
+-- Each spell is read once per check, however many procs look at it. Kept as
+-- two flat maps (when it was read, and the answer) so a check makes no tables.
+local readAt = 0
+local ctAt, ctVal, costAt, costVal = {}, {}, {}, {}
+local EMPTY = {}
 
 function Engine.CastTime(id)
     if not id then return nil end
-    local c = ctCache[id]
-    if c and c[1] == readAt then return c[2] end
+    if ctAt[id] == readAt then return ctVal[id] end
     local v
     if C_Spell and type(C_Spell.GetSpellInfo) == "function" then
         local info = C_Spell.GetSpellInfo(id)
         if type(info) == "table" and not isSecret(info) then v = num(info.castTime) end
     end
-    ctCache[id] = { readAt, v }
+    ctAt[id], ctVal[id] = readAt, v
     return v
 end
 
@@ -92,8 +94,7 @@ end
 -- the game can't say.
 function Engine.Cost(id)
     if not id then return nil end
-    local c = costCache[id]
-    if c and c[1] == readAt then return c[2] end
+    if costAt[id] == readAt then return costVal[id] end
     local v
     if C_Spell and type(C_Spell.GetSpellPowerCost) == "function" then
         local t = C_Spell.GetSpellPowerCost(id)
@@ -102,7 +103,7 @@ function Engine.Cost(id)
             if e == false then v = 0 elseif e then v = num(e.cost) end
         end
     end
-    costCache[id] = { readAt, v }
+    costAt[id], costVal[id] = readAt, v
     return v
 end
 
@@ -123,9 +124,9 @@ end
 -- Overpower outside Battle Stance: the target's dodge opens a 5 s window, kept
 -- as a hidden buff on you that can't be read in a fight, and the game says the
 -- spell can't be used outside Battle Stance, so it never lit up for a warrior
--- who'd swap stances to use it. UNIT_COMBAT's action stays plain, so a dodge
--- by the target opens the window here. It can't tell whose attack was dodged,
--- so in Battle Stance the game's own answer stands.
+-- who'd swap stances to use it. So your target's dodge of your own attack
+-- (DUI.Dodges) opens the window here. In Battle Stance the game's own answer
+-- stands.
 local BATTLE_STANCE = 2457
 local dodgedAt = nil
 
@@ -157,7 +158,8 @@ end
 CHECKS.usable = function(p, g, now)
     local short = p.noPower ~= false
     local on, read = false, false
-    for _, id in ipairs({ g.id or false, g.alsoId or false }) do
+    for i = 1, 2 do
+        local id = i == 1 and g.id or g.alsoId
         if id then
             local v = Engine.Usable(id, short)
             if v ~= nil then
@@ -229,7 +231,7 @@ CHECKS.faster = function(p, g)
     end
     if p.selfCheck and (not g.maxCt or ct > g.maxCt) then g.maxCt = ct end
     local refId, ref
-    for _, rid in ipairs(g.refIds or {}) do
+    for _, rid in ipairs(g.refIds or EMPTY) do
         local c = Engine.CastTime(rid)
         if c and c > 0 then refId, ref = rid, c; break end
     end
@@ -272,7 +274,7 @@ end
 
 CHECKS.free = function(p, g, now)
     local seen, on = false, false
-    for _, id in ipairs(g.watch or {}) do
+    for _, id in ipairs(g.watch or EMPTY) do
         local skip = p.skipInstant and Engine.CastTime(id) == 0
         if not skip then
             local v = cheap(g, id, 0)
@@ -289,7 +291,7 @@ CHECKS.free = function(p, g, now)
     end
     g.seenAt = now
     -- Searing Light: not when another spell is free too (Inner Focus frees any spell).
-    for _, id in ipairs(g.others or {}) do
+    for _, id in ipairs(g.others or EMPTY) do
         if cheap(g, id, 0) then on = false end
     end
     g.on = on
@@ -567,6 +569,25 @@ local function decide(p, g, now)
     return active
 end
 
+-- The table handed to Flares.Show. The flare keeps the last one to compare the
+-- next with (a new stack, a renewal), so each proc has two that take turns: the
+-- one the flare holds is never written.
+local function infoFor(p, g)
+    local live = ns.Flares.live[p.key]
+    local held = live and live.info
+    local info = g.infoA
+    if info == nil or info == held then
+        if info == nil then
+            info = {}
+            g.infoA = info
+        else
+            info = g.infoB
+            if info == nil then info = {}; g.infoB = info end
+        end
+    end
+    return info
+end
+
 function Engine.Refresh()
     if not started then return end
     if not enabled() then
@@ -590,7 +611,8 @@ function Engine.Refresh()
             local active = decide(p, g, now)
             local show = active and not (ns.Alerts.Get(p.key, "combatOnly") and not inCombat)
             if show then
-                local info = { stacks = g.n }
+                local info = infoFor(p, g)
+                info.stacks, info.left, info.dur, info.at = g.n, nil, nil, nil
                 if not p.noTimer and g.startedAt then
                     local dur = g.dur or p.dur
                     info.left, info.dur, info.at = g.startedAt + dur - now, dur, g.startedAt
@@ -639,15 +661,16 @@ local function onCast(_, unit, _, spellID)
     soon()
 end
 
--- The target dodged: only a warrior watching Overpower cares.
-local function onTargetHit(_, unit, action)
-    if not started or isSecret(action) or action ~= "DODGE" then return end
+-- The target dodged your attack (DUI.Dodges tells yours from a teammate's):
+-- only a warrior watching Overpower cares.
+local function onTargetDodged(now)
+    if not started then return end
     local any = false
     for _, p in ipairs(ns.Data.Mine()) do
         if p.afterDodge and state[p.key] then any = true end
     end
     if not any then return end
-    dodgedAt = GetTime()
+    dodgedAt = now or GetTime()
     soon()
 end
 
@@ -673,7 +696,10 @@ function Engine.Start(mod)
     -- The proc's buff landing out of a fight, when nothing polls.
     DUI.RegisterUnitEvent("UNIT_AURA", soon, "player")
     DUI.RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", onCast, "player")
-    DUI.RegisterUnitEvent("UNIT_COMBAT", onTargetHit, "target")
+    for _, p in ipairs(ns.Data.Mine()) do
+        if p.afterDodge then DUI.Dodges.Watch() end
+    end
+    DUI.On("TargetDodgedYou", onTargetDodged)
     DUI.RegisterEvent("SPELL_ACTIVATION_OVERLAY_SHOW", onOverlay)
     DUI.RegisterEvent("SPELL_ACTIVATION_OVERLAY_HIDE", onOverlay)
     DUI.RegisterEvent("SPELL_UPDATE_COOLDOWN", onCooldowns)

@@ -212,12 +212,29 @@ local function lineText(name, i)
     return fs, text
 end
 
-function GT.QuestByName(title)
+-- Every quest line of every hovered mob asks, so the log's titles are read
+-- once after each change: [title] = { questID, level }, the first of a name.
+local byTitle   -- nil = read the log again on the next ask
+local function readTitles()
+    local out = {}
     local n = call(QL("GetNumQuestLogEntries"))
     for i = 1, (type(n) == "number" and n or 0) do
         local info = call(QL("GetInfo"), i)
-        if type(info) == "table" and not info.isHeader and info.title == title then return info.questID, info.level end
+        local title = type(info) == "table" and not info.isHeader and plain(info.title)
+        if type(title) == "string" and out[title] == nil then out[title] = { info.questID, info.level } end
     end
+    return out
+end
+function GT.ForgetTitles() byTitle = nil end
+for _, e in ipairs({ "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "PLAYER_ENTERING_WORLD" }) do
+    DUI.RegisterEvent(e, GT.ForgetTitles)
+end
+
+function GT.QuestByName(title)
+    if type(title) ~= "string" then return nil end
+    byTitle = byTitle or readTitles()
+    local hit = byTitle[title]
+    if hit then return hit[1], hit[2] end
 end
 
 function GT.PaintQuestLines(tip, data)
@@ -333,11 +350,10 @@ end
 
 function GT.Enable(m)
     mod = m
-    local TDP = TooltipDataProcessor
-    local types = Enum and Enum.TooltipDataType
-    if hooked or type(TDP) ~= "table" or type(TDP.AddTooltipPostCall) ~= "function" or not types then return end
+    if hooked then return end
+    local Tips = DUI.Tips
     hooked = true
-    if types.Unit then TDP.AddTooltipPostCall(types.Unit, function(tip, data) DUI.SafeCall(GT.OnUnit, tip, data) end) end
-    if types.Item then TDP.AddTooltipPostCall(types.Item, paint) end
-    if types.Object then TDP.AddTooltipPostCall(types.Object, function(tip, data) DUI.SafeCall(GT.OnObject, tip, data) end) end
+    Tips.OnFill("Unit", function(tip, data) DUI.SafeCall(GT.OnUnit, tip, data) end)
+    Tips.OnFill("Item", paint)
+    Tips.OnFill("Object", function(tip, data) DUI.SafeCall(GT.OnObject, tip, data) end)
 end

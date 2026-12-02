@@ -416,18 +416,27 @@ function Skin.UpdateKey(btn)
     local parts, hk = Skin.GetParts(btn), btn.HotKey
     if not (parts and parts.key and type(hk) == "table" and hk.GetText) then return end
     local raw = hk:GetText() or ""
-    -- The slow pass asks every 0.2 s, so only re-shorten when the game's text or the
-    -- short-names setting changed (Shorten runs 30+ gsubs).
+    local second = ns.Keys and ns.Keys.second[btn] or nil
+    -- The slow pass asks every 0.2 s, so only re-shorten when the game's text, the
+    -- second key or the short-names setting changed (Shorten runs 30+ gsubs).
     local short = parts.L.shortKeys == true
-    if raw == parts.rawKey and parts.rawShort == short and parts.keyText ~= nil then return end
-    parts.rawKey, parts.rawShort = raw, short
+    if raw == parts.rawKey and second == parts.rawSecond and parts.rawShort == short and parts.keyText ~= nil then return end
+    parts.rawKey, parts.rawSecond, parts.rawShort = raw, second, short
     local text = raw
     if text == (RANGE_INDICATOR or "●") then
         text = ""
     elseif short then
         text = Skin.Shorten(text)
     end
-    if parts.keyText ~= text then
+    -- A second key follows in the label color when both fit on the button, else a plus.
+    if second and text ~= "" then
+        local hex = DUI.Win.Parts.Hex(Style.INK.LABEL)
+        -- A middle dot between them, or a space in a font with no dot (it would draw a box).
+        local dot = Style.HasDot(parts.key:GetFont()) and "\194\183" or " "
+        parts.key:SetText(text .. hex .. dot .. (short and Skin.Shorten(second) or second) .. "|r")
+        if parts.key:GetStringWidth() > btn:GetWidth() - 4 then parts.key:SetText(text .. hex .. "+|r") end
+        parts.keyText = parts.key:GetText()
+    elseif parts.keyText ~= text then
         parts.keyText = text
         parts.key:SetText(text)
     end
@@ -1259,7 +1268,9 @@ applyLook = function(btn)
         end
     end
     local key = parts.key
-    styleText(key, L.keybindSize)
+    -- A full-strength shadow: thin key text over a bright icon (Inner Fire) misread
+    -- "S5" as "S6" with the usual soft one, most of all with the outline off.
+    Style.DressText(key, L.keybindSize, { slot = ns.MEDIA.font, shadow = 1 })
     local c = L.keybindColor
     if not Skin.Owned(btn, "hotkey") then key:SetTextColor(c[1], c[2], c[3]) end
     -- Keybind tucked into the icon's top-right corner, count in the bottom-right.
@@ -1452,11 +1463,12 @@ local function redoStale()
         end
     end
 end
+local function redoStaleSafe() DUI.SafeCall(redoStale) end
 function Skin.RedoSoon(btn)
     staleShown[btn] = true
     if staleQueued then return end
     staleQueued = true
-    C_Timer.After(0, function() DUI.SafeCall(redoStale) end)
+    C_Timer.After(0, redoStaleSafe)
 end
 
 -- Buttons a range event touched: their art and key restored on the next frame.
@@ -1472,14 +1484,15 @@ queueRangeTouched = DUI.Soon(function() DUI.SafeCall(redoTouched) end)
 
 local afterQueued = false
 -- kind = "usable", "procs", or nil for everything.
+local function refreshAfterSafe()
+    afterQueued = false
+    DUI.SafeCall(refreshAfter)
+end
 function Skin.QueueRefresh(kind)
     want[kind or "full"] = true
     if afterQueued then return end
     afterQueued = true
-    C_Timer.After(0, function()
-        afterQueued = false
-        DUI.SafeCall(refreshAfter)
-    end)
+    C_Timer.After(0, refreshAfterSafe)
 end
 
 -- The watcher: whether a button is held down by a click, for the icon's dip (keys go
@@ -1540,9 +1553,16 @@ function Skin.Wire()
     local function full() Skin.QueueRefresh() end
     for _, e in ipairs({ "ACTIONBAR_SLOT_CHANGED", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
                          "PET_BAR_UPDATE", "UPDATE_BINDINGS", "PLAYER_ENTERING_WORLD", "EDIT_MODE_LAYOUTS_UPDATED",
-                         "UPDATE_SHAPESHIFT_FORM", "UPDATE_SHAPESHIFT_FORMS" }) do
+                         "UPDATE_SHAPESHIFT_FORMS" }) do
         DUI.RegisterEvent(e, full)
     end
+    -- The form event comes far more often than the form changes: only a real
+    -- change redoes every button and the stance bar's lit form. Otherwise just
+    -- the game's buttons, since the game's stance bar rewrites its icon tints on
+    -- each one (StanceBarMixin:UpdateState).
+    DUI.RegisterEvent("UPDATE_SHAPESHIFT_FORM", function()
+        if not ns.Paging or ns.Paging.FormMoved("skin") then full() else Skin.QueueRefresh("usable") end
+    end)
     -- Usable changes come with every cast and power tick. Daylight UI's own buttons are
     -- repainted by Buttons' usable painter, so only the game's here.
     local function usable() Skin.QueueRefresh("usable") end

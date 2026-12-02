@@ -1313,7 +1313,15 @@ end
 -- slots whose combined count changed or whose fill is stale get refilled;
 -- otherwise every slot does.
 local countBefore = {}
+local relayout
 function Window.Relayout(f, synced, moved)
+    -- Each slot is read from the game once for the whole layout (Items.HoldInfo).
+    ns.Items.HoldInfo(true)
+    relayout(f, synced, moved)
+    ns.Items.HoldInfo(false)
+end
+
+relayout = function(f, synced, moved)
     if not f or not ns.module then return end
     if f.sorting then
         -- A cleanup is moving things: its end lays everything out (Window.EndSort).
@@ -1397,7 +1405,9 @@ function Window.FillDirty(f)
     if f.sorting then return end   -- filled when the cleanup ends
     local all, dirty = f.dirtyAll, f.dirty
     if all or next(dirty) then
-        local owner = GameTooltip and GameTooltip:GetOwner()
+        -- Only a shown tooltip follows its slot: a hidden one's owner can be a
+        -- slot the mouse already left, and its refill would bring it back.
+        local owner = GameTooltip and GameTooltip:IsShown() and GameTooltip:GetOwner() or nil
         for _, s in ipairs(f.set.Slots()) do
             if all or dirty[s.bag] then ns.Items.Fill(s.button, owner) end
         end
@@ -1506,6 +1516,32 @@ end
 
 function ns.Relayout() for _, f in ipairs(ns.windows) do Window.Relayout(f) end end
 function ns.FillAll() for _, f in ipairs(ns.windows) do Window.FillAll(f) end end
+
+-- The game's new-item flags changed. Hovering a slot clears its flag (the
+-- game's bag button calls C_NewItems.RemoveNewItem on every enter and every
+-- tooltip refresh), so this comes with hovering fresh loot. Refilling every
+-- slot then cost a hitch per hover: only slots whose flag differs from their
+-- last fill are filled again, and never through the tooltip, which still shows
+-- the same item.
+function Window.NewFlagsChanged()
+    local Items = ns.Items
+    for _, f in ipairs(ns.windows) do
+        if not f.spec.still then
+            local live = f:IsShown() and not f.sorting
+            local changed = false
+            for _, s in ipairs(f.set.Slots()) do
+                local btn = s.button
+                if Items.IsNew(s.bag, btn:GetID()) ~= (btn.dluiNewFlag == true) then
+                    changed = true
+                    if live then Items.Fill(btn) else Window.MarkDirty(f, s.bag) end
+                end
+            end
+            -- A closed grouped view sorts new items into Recent on its next open.
+            if changed and not f:IsShown() and ns.Layout.Grouped(f.Setting("view")) then f.stale = true end
+        end
+    end
+end
+
 function ns.BagsChanged(bags) for _, f in ipairs(ns.windows) do Window.Changed(f, bags) end end
 
 -- Re-checks usability and updates only the red tint (no fill). Out of combat
@@ -1553,10 +1589,11 @@ local function registerEvents()
     -- Refill every slot once on the next frame (one fill, not one per event).
     local fillAll = soon(ns.FillAll)
     DUI.RegisterEvent("EQUIPMENT_SETS_CHANGED", fillAll)
-    -- Level up: usability is re-checked during that one fill.
-    DUI.RegisterEvent("PLAYER_LEVEL_UP", function() ns.Items.ForgetUsable(); fillAll() end)
+    -- Level up: usability is re-checked during that one fill (a level only makes
+    -- red items usable, so only those are read again).
+    DUI.RegisterEvent("PLAYER_LEVEL_UP", function() ns.Items.ForgetUsable("red"); fillAll() end)
     DUI.RegisterEvent("INVENTORY_SEARCH_UPDATE", fillAll)
-    DUI.RegisterEvent("BAG_NEW_ITEMS_UPDATED", fillAll)
+    DUI.RegisterEvent("BAG_NEW_ITEMS_UPDATED", soon(Window.NewFlagsChanged))
     -- A slot's quest mark (GetContainerItemQuestInfo: a quest item, or a quest it
     -- starts and whether that's in the log) only changes when a quest is accepted or
     -- leaves the log, not when an objective ticks (UNIT_QUEST_LOG_CHANGED). The
@@ -1565,10 +1602,15 @@ local function registerEvents()
     DUI.RegisterEvent("QUEST_REMOVED", fillAll)
     -- Usability changed (skill up, recipe learned): re-check the red tint without a
     -- fill, since weapon skills go up often in combat.
+    -- A skill point only turns red items usable, so only those are read again
+    -- (each is a tooltip read, and crafting raises a skill on every make);
+    -- an unlearned profession reads everything again.
     local recheck = soon(ns.RecheckUnusable)
-    for _, event in ipairs({ "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED" }) do
-        DUI.RegisterEvent(event, function() ns.Items.ForgetUsable(); recheck() end)
-    end
+    DUI.RegisterEvent("SKILL_LINES_CHANGED", function()
+        ns.Items.ForgetUsable(not ns.Items.SkillsLost() and "red" or nil)
+        recheck()
+    end)
+    DUI.RegisterEvent("NEW_RECIPE_LEARNED", function() ns.Items.ForgetUsable("recipes"); recheck() end)
     DUI.RegisterEvent("ITEM_LOCK_CHANGED", function(_, bag, slot)
         if type(slot) ~= "number" then return end
         for _, f in ipairs(ns.windows) do
@@ -1579,6 +1621,8 @@ local function registerEvents()
     end)
     DUI.RegisterEvent("BAG_UPDATE_COOLDOWN", soon(fillCooldowns))
     DUI.RegisterEvent("ITEM_DATA_LOAD_RESULT", function(_, itemID) ns.Items.Loaded(itemID) end)
+    -- An item's data asked for by something else (its tooltip on a hover) answers here.
+    DUI.RegisterEvent("GET_ITEM_INFO_RECEIVED", function(_, itemID) ns.Items.Loaded(itemID) end)
     -- The junk coin follows the vendor's window, read a frame later so the
     -- window has opened or closed by then.
     local junkAgain = soon(function()
@@ -1697,6 +1741,7 @@ function ns.Build(mod)
         ns.FeedPet.Register(f)
         ns.Prep.Start(f)
         ns.Junk.Register()
+        ns.QuestNeed.Register()
         ns.ItemTree.Register()
         ns.Move.Register()
         ns.Guard.Register()

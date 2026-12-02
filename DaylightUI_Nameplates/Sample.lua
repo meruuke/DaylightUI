@@ -30,12 +30,13 @@ Sample.zoom = 1 -- the strip's Zoom, shared by every nameplate page for the sess
 Sample.inExecute = false -- "Execute range" chip: enemy at that health with the band lit (every page, for the session)
 Sample.threatView = "aggro" -- Threat page chips: which threat state to show (Plate.ThreatState's)
 Sample.THREAT_VIEWS = { -- chips are laid from the right; keep them short or they cover the aura rows
+    { key = "offtank", label = "Tank" },
     { key = "lost", label = "Lost" },
     { key = "warn", label = "Switching" },
     { key = "aggro", label = "On you" },
 }
 -- Threat % shown per state (other pages use the calm "lost" one).
-Sample.THREAT_PCT = { lost = 45, warn = 92, aggro = 100 }
+Sample.THREAT_PCT = { offtank = 30, lost = 45, warn = 92, aggro = 100 }
 
 Sample.friendView = "player" -- Friendly page chips: a player (with guild) or an NPC (with title)
 Sample.FRIEND_VIEWS = {
@@ -155,11 +156,11 @@ local function castOf(p) return p.cast end
 local function castBox(p) return { w = p.cast:GetWidth(), h = p.cast:GetHeight(), padX = 0, padY = 0 } end
 Sample.PARTS = {
     { label = "Health bar", at = at("hp"),
-      keys = { "width", "height", "slant", "slantUnder", "slantLeft", "slantUnderLeft", "slantAngle", "scale", "media.health", "healthColor", "healthCustom",
+      keys = { "width", "height", "reverseFill", "slant", "slantUnder", "slantLeft", "slantUnderLeft", "slantAngle", "scale", "media.health", "healthColor", "healthCustom",
                "bossBar", "bossColor", "rareBar", "rareColor", "questBar", "questColor", "casterBar", "casterColor",
                "predictHeals", "predictAbsorbs", "dotTint", "execute", "executePct", "executeStyle",
                "threat", "threatBar", "threatBorder", "threatGlow", "threatPulse", "threatFill",
-               "threatAggro", "threatWarn", "threatLost",
+               "threatAggro", "threatWarn", "threatLost", "threatOffTank",
                "targetStyle", "targetAccent", "targetLight", "targetOutline", "targetGlow", "dimOthers",
                "targetScale", "target.width", "target.height", "target.scale",
                "friendly.enabled", "friendly.width", "friendly.height", "friendly.healthColor", "friendly.healthCustom" },
@@ -185,7 +186,7 @@ Sample.PARTS = {
       move = { spot = MOBTARGET("Pos"), x = MOBTARGET("X"), y = MOBTARGET("Y") },
       size = { s = { "mobTargetSize" } } },
     { label = "Name", at = at("name"),
-      keys = { "nameSize", "nameColor", "factionIcon", "media.nameFont", "lastNames.nameplates", "namePos", "nameX", "nameY",
+      keys = { "nameSize", "nameColor", "redEnemyPlayers", "factionIcon", "media.nameFont", "lastNames.nameplates", "namePos", "nameX", "nameY",
                "friendly.nameSize", "friendly.nameColor", "friendly.namePlayer", "friendly.nameNpc", "friendly.nameOther", "friendly.partyName", "friendly.partyCustom", "friendly.partyMark", "friendly.namePos", "friendly.nameX", "friendly.nameY" },
       move = NAME_MOVE,
       size = { s = { "nameSize", "friendly.nameSize" } } },
@@ -405,7 +406,9 @@ end
 -- The name's color, and its text (per-letter colors for a class gradient).
 local function nameColor(p, c, u)
     local name = Plate.ShortName(u.name, c)
-    if u.party and c.partyName == true then
+    if c.redEnemyPlayers == true and not p.friendly and u.class then
+        p.name:SetTextColor(unpack(Style.REACTION.hostilePlayer))
+    elseif u.party and c.partyName == true then
         local t = c.partyCustom
         p.name:SetTextColor(t[1], t[2], t[3])
     elseif c.nameColor == "white" then

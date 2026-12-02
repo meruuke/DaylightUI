@@ -1401,14 +1401,25 @@ end)
 -- control is the game's own instead: it lands on the game's player link laid
 -- over the control (Pad.WhisperOver), and the game opens its chat box itself.
 
-local function locked()
+-- Chat lockdown holds for a whole battleground, dungeon or raid, and the game
+-- refuses whispers sent by addon code meanwhile. Its own chat box still sends
+-- them, so Daylight UI's whisper boxes say how, at most once every LOCK_GAP
+-- seconds (Enter pressed twice gets one line). True while locked.
+Pad.LOCK_GAP = 30
+local toldLockedAt
+function Pad.ChatLocked()
     local C = C_ChatInfo
-    if C and type(C.InChatMessagingLockdown) == "function" and C.InChatMessagingLockdown() == true then
-        DUI.Print(L["Chat is locked during this fight: whispers can be sent again after it."])
-        return true
+    if not (C and type(C.InChatMessagingLockdown) == "function" and C.InChatMessagingLockdown() == true) then
+        return false
     end
-    return false
+    local now = GetTime()
+    if not toldLockedAt or now - toldLockedAt >= Pad.LOCK_GAP then
+        toldLockedAt = now
+        DUI.Print(L["Chat is locked here, so Daylight UI can't send this whisper. To whisper now, click their name in chat or type /w in the chat box."])
+    end
+    return true
 end
+local locked = Pad.ChatLocked
 
 -- A friend added by character name sits in the Battle.net list, but a Battle.net
 -- whisper to them goes nowhere. The game's own SendBNetTell asks the client for the
@@ -1435,23 +1446,33 @@ function Pad.SendBNet(id, text)
     return false
 end
 
--- who = { name = "Name-Realm" } or a Battle.net friend { bn = bnetAccountID,
--- name = their account name }.
-function Pad.Whisper(who)
-    if type(who) ~= "table" or type(who.name) ~= "string" or who.name == "" then return end
-    who = Pad.WhisperTarget(who)
-    if not Pad.On() and type(DUI.ChatWhisper) == "function" and DUI.ChatWhisper(who) then return end
+-- The whisper box. The question box closes as it's answered, so a line the game
+-- won't take from addon code (chat lockdown) opens the box again with the words
+-- still in it, as the whisper card keeps them, instead of losing them.
+local function whisperBox(who, words)
     -- Up/Down walk the lines you sent, as in the chat box (the Chat module's recall).
     local recall = type(DUI.ChatRecall) == "table" and DUI.ChatRecall or nil
-    DUI.Widgets.Prompt(string.format(L["Whisper %s"], who.name), "", function(text)
-        if locked() then return end
+    DUI.Widgets.Prompt(string.format(L["Whisper %s"], who.name), words or "", function(text)
+        if locked() then
+            whisperBox(who, text)
+            return
+        end
         if who.bn then
             Pad.SendBNet(who.bn, text)
         else
             C_ChatInfo.SendChatMessage(text, "WHISPER", nil, who.name)
         end
         if recall then DUI.SafeCall(recall.Keep, text) end
-    end, { onKey = recall and recall.Key })
+    end, { onKey = recall and recall.Key, links = true })
+end
+
+-- who = { name = "Name-Realm" } or a Battle.net friend { bn = bnetAccountID,
+-- name = their account name }.
+function Pad.Whisper(who)
+    if type(who) ~= "table" or type(who.name) ~= "string" or who.name == "" then return end
+    who = Pad.WhisperTarget(who)
+    if not Pad.On() and type(DUI.ChatWhisper) == "function" and DUI.ChatWhisper(who) then return end
+    whisperBox(who)
 end
 
 -- The game's own link for a person, shown as `text`: a Battle.net friend's
@@ -1556,8 +1577,45 @@ local function gameBoxFocused()
     return focused(_G.MacroFrameText) or focused(search) or (type(C) == "table" and focused(C.ChatEditBox))
 end
 
+-- Daylight UI's own boxes that take a Shift-clicked link while you type in them
+-- (the whisper card's reply, the whisper prompt). The game's insert only knows
+-- its own chat box, so a link clicked while one of these has the keyboard went
+-- nowhere. ok(box), when given, says whether the box takes links right now.
+local linkBoxes = {}
+local function linkBox()
+    for box, ok in pairs(linkBoxes) do
+        if focused(box) and box:IsVisible() and (ok == true or ok(box) == true) then return box end
+    end
+    return nil
+end
+
+local itemHooked
+function DUI.LinkBox(box, ok)
+    if type(box) ~= "table" or type(box.Insert) ~= "function" then return end
+    linkBoxes[box] = type(ok) == "function" and ok or true
+    -- The game's own item clicks (bags, gear, loot, its chat links) all end in
+    -- HandleModifiedItemClick, whose insert finds no chat box to take the link.
+    -- A post-hook on that global function: the game's click runs first and
+    -- untouched. When the game's chat box was open it took the link and the
+    -- keyboard, so no box of Daylight UI's is focused any more and nothing doubles.
+    if not itemHooked and type(HandleModifiedItemClick) == "function" then
+        itemHooked = true
+        hooksecurefunc("HandleModifiedItemClick", function(link)
+            if type(link) ~= "string" or DUI.IsSecret(link) then return end
+            if not (type(IsModifiedClick) == "function" and IsModifiedClick("CHATLINK")) then return end
+            local mine = linkBox()
+            if mine then mine:Insert(link) end
+        end)
+    end
+end
+
 function DUI.InsertLink(link)
     if type(link) ~= "string" or link == "" then return false end
+    local mine = linkBox()
+    if mine then
+        mine:Insert(link)
+        return true
+    end
     local U = type(ChatFrameUtil) == "table" and ChatFrameUtil or nil
     local box = U and type(U.GetActiveWindow) == "function" and U.GetActiveWindow()
     if type(box) == "table" and type(box.Insert) == "function" and not focused(box) and not gameBoxFocused() then
