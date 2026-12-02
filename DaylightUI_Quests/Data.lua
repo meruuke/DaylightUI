@@ -244,6 +244,64 @@ function Data.Achievements()
     return out
 end
 
+-- The scenario you're in (a delve, a campaign scenario, a Torghast floor), as the
+-- game's tracker shows it at the top: its name, the stage's title, the stage's
+-- objectives (a weighted one is a percent bar), and a delve's tier and lives from
+-- its header widget. nil outside one, or where the client has no scenarios.
+local function delveHeader(setID)
+    local W = C_UIWidgetManager
+    local list = type(setID) == "number" and setID > 0 and call(api(W, "GetAllWidgetsBySetID"), setID)
+    if type(list) ~= "table" then return nil end
+    for _, w in ipairs(list) do
+        local info = type(w) == "table" and type(w.widgetID) == "number"
+            and call(api(W, "GetScenarioHeaderDelvesWidgetVisualizationInfo"), w.widgetID)
+        if type(info) == "table" then
+            local out = { tier = type(info.tierText) == "string" and info.tierText ~= "" and info.tierText or nil }
+            for _, c in ipairs(type(info.currencies) == "table" and info.currencies or {}) do
+                if type(c) == "table" and type(c.text) == "string" and c.text ~= "" then
+                    out.lives = c.text
+                    break
+                end
+            end
+            return out
+        end
+    end
+    return nil
+end
+
+function Data.Scenario()
+    local SI = C_ScenarioInfo
+    if call(api(C_Scenario, "IsInScenario")) ~= true then return nil end
+    local info = call(api(SI, "GetScenarioInfo"))
+    if type(info) ~= "table" or type(info.name) ~= "string" or info.name == "" then return nil end
+    local step = call(api(SI, "GetScenarioStepInfo"))
+    step = type(step) == "table" and step or {}
+    local sc = { name = info.name, stage = info.currentStage, stages = info.numStages, objs = {},
+                 title = type(step.title) == "string" and step.title ~= "" and step.title or info.name,
+                 done = info.isComplete == true, set = step.widgetSetID }
+    for i = 1, type(step.numCriteria) == "number" and step.numCriteria or 0 do
+        local c = call(api(SI, "GetCriteriaInfo"), i)
+        if type(c) == "table" then
+            local text = type(c.description) == "string" and c.description or ""
+            local o = { index = i, text = text, done = c.completed == true, kind = "text" }
+            if c.isWeightedProgress then
+                o.kind, o.pct = "bar", math.floor((tonumber(c.quantity) or 0) + 0.5)
+            elseif type(c.totalQuantity) == "number" and c.totalQuantity > 1 then
+                o.kind, o.have, o.need = "count", c.quantity or 0, c.totalQuantity
+            end
+            if o.text ~= "" or o.kind == "bar" then sc.objs[#sc.objs + 1] = o end
+        end
+    end
+    -- A stage measured as a whole (weightedProgress) with no criteria of its own.
+    if #sc.objs == 0 and type(step.weightedProgress) == "number" then
+        sc.objs[1] = { index = 1, kind = "bar", done = false, pct = math.floor(step.weightedProgress + 0.5),
+                       text = type(step.description) == "string" and step.description or "" }
+    end
+    local d = delveHeader(step.widgetSetID)
+    if d then sc.tier, sc.lives = d.tier, d.lives end
+    return sc
+end
+
 -- Quests to show: the watch list, or (filter "log") every quest in log order
 -- without adding watches.
 local function questIDs(filter, indexOf)
@@ -420,7 +478,7 @@ end
 
 function Data.Snapshot(filter)
     local QL = C_QuestLog
-    local snap = { groups = {}, achievements = Data.Achievements() }
+    local snap = { groups = {}, achievements = Data.Achievements(), scenario = Data.Scenario() }
     local _, numQuests = call(api(QL, "GetNumQuestLogEntries"))
     snap.logCount = type(numQuests) == "number" and numQuests or 0
     local most = call(api(QL, "GetMaxNumQuestsCanAccept"))

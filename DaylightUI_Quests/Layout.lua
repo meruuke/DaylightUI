@@ -148,6 +148,31 @@ local function achBlock(a, o, measure, gap)
     return { key = "ach:" .. a.id, kind = "ach", ach = a, lines = lines, h = y + gap, gap = gap }
 end
 
+-- The scenario's stage (Data.Scenario): its title, a delve's tier and lives on a
+-- line of their own, then its objectives. Drawn like an achievement.
+Layout.TIER = L["Tier %s"]
+Layout.LIVES = L["Lives: %s"]
+Layout.STAGE = L["Stage %d of %d"]
+function Layout.ScenarioInfo(sc)
+    local parts = {}
+    if sc.tier then parts[#parts + 1] = Layout.TIER:format(sc.tier) end
+    if sc.lives then parts[#parts + 1] = Layout.LIVES:format(sc.lives) end
+    if #parts == 0 and type(sc.stages) == "number" and sc.stages > 1 and type(sc.stage) == "number" then
+        parts[1] = Layout.STAGE:format(sc.stage, sc.stages)
+    end
+    return #parts > 0 and table.concat(parts, "  ·  ") or nil
+end
+
+local function scenarioBlock(sc, o, measure, gap)
+    local lines = {}
+    local y = titleLine(lines, sc.title, o, measure)
+    local info = Layout.ScenarioInfo(sc)
+    if info then y = textLine(lines, "info", "info", info, o, measure, y) end
+    y = objLines(lines, sc.objs, o, measure, y)
+    return { key = "scenario:step", kind = "ach", ach = { id = "scenario", scenario = true, title = sc.title, objs = sc.objs },
+             lines = lines, h = y + gap, gap = gap }
+end
+
 -- Most recent progress first. Quests with an entry in recent (questID -> number,
 -- higher = newer) go first, newest on top, and the rest keep the game's order
 -- below them. Sorts the snapshot's list in place.
@@ -346,6 +371,11 @@ function Layout.Build(snap, o, measure)
     end
     local function questsOf(g) return rest[g] or g.quests end
     local popups = snap.popups or {}
+    -- The scenario you're in goes first, as in the game's tracker.
+    if snap.scenario then
+        header("scenario", snap.scenario.name, nil)
+        if not folds.scenario then push(scenarioBlock(snap.scenario, o, measure, gap)) end
+    end
     if total > 0 or o.emptyHeader or #popups > 0 then
         -- With the option on, the filter (All / This zone) sits right under this header's line,
         -- on the right, while the quests show: it never sits over a title.

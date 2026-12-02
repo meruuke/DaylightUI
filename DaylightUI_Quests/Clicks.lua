@@ -149,6 +149,7 @@ function Clicks.Quest(q, button, f)
 end
 
 function Clicks.Achievement(a)
+    if a.scenario then return end -- the scenario's stage opens nothing
     if IsShiftKeyDown and IsShiftKeyDown() then
         local kinds, stop = Enum and Enum.ContentTrackingType, Enum and Enum.ContentTrackingStopType
         if C_ContentTracking and C_ContentTracking.StopTracking and kinds then
@@ -344,8 +345,10 @@ function Clicks.AchievementTip(a)
     for _, o in ipairs(a.objs) do
         if o.kind == "count" then Clicks.Objective(o.text, o.have .. "/" .. o.need, objColor(o)) else Tips.Sub(o.text) end
     end
-    Tips.Gap()
-    for _, h in ipairs(Clicks.ACH_HINTS) do Tips.Hint(h) end
+    if not a.scenario then
+        Tips.Gap()
+        for _, h in ipairs(Clicks.ACH_HINTS) do Tips.Hint(h) end
+    end
     Tips.Flush(GameTooltip)
 end
 

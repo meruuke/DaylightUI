@@ -27,7 +27,9 @@ Tracker.EVENTS = { "QUEST_LOG_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_ACCEPT
     "PLAYER_LEVEL_UP",    -- title difficulty colors depend on the player's level
     "UNIT_QUEST_LOG_CHANGED", "GROUP_ROSTER_UPDATE",   -- which party members are on a quest
     "QUEST_FINISHED",     -- the game's quest window closing after adding a pop-up (Data.Popups)
-    "PLAYER_MONEY" }      -- a quest asking for gold (only while one does)
+    "PLAYER_MONEY",       -- a quest asking for gold (only while one does)
+    "SCENARIO_UPDATE", "SCENARIO_CRITERIA_UPDATE", "SCENARIO_COMPLETED",   -- the scenario section (Data.Scenario)
+    "UPDATE_UI_WIDGET" }  -- a delve's tier and lives (only its own widget set)
 -- These can arrive in bursts (a whole raid turning in), so they wait and get one check.
 Tracker.WAITS = { QUEST_LOG_UPDATE = true, UNIT_QUEST_LOG_CHANGED = true, GROUP_ROSTER_UPDATE = true }
 -- Settings whose change re-lays the list with a fade instead of a jump.
@@ -224,6 +226,15 @@ local function inInstance()
     return inside == true and kind ~= "none"
 end
 
+-- A dungeon, raid, battleground or arena, for the instances setting. A delve or
+-- scenario isn't one: the tracker keeps every quest there, as the game's does (a
+-- campaign quest often leads through one).
+local function inDungeon()
+    if type(IsInInstance) ~= "function" then return false end
+    local inside, kind = IsInInstance()
+    return inside == true and kind ~= "none" and kind ~= "scenario"
+end
+
 -- Quest IDs nearest first as one string ("2<3=1", "=" is a tie that keeps the
 -- watch order). Walking changes every distance but rarely this.
 function Tracker.NearOrder(near)
@@ -299,7 +310,7 @@ end
 -- through later loading screens inside. changed: the setting changed, start over.
 function Tracker.CheckInstance(changed)
     if not Tracker.built then return end
-    local inside, mode = inInstance(), db.instances
+    local inside, mode = inDungeon(), db.instances
     local c = DUI.DB.Character()
     local folds = Tracker.Folds()
     local visit = inside and (mode == "zone" or mode == "fold")
@@ -511,6 +522,7 @@ function Tracker.Render(animate, ifChanged)
     local snap = Tracker.zoneDrag and Tracker.lastSnap or ns.Data.Snapshot(db.filter)
     Tracker.lastSnap = snap
     Tracker.money, Tracker.popupCount = snap.money == true, snap.popupCount or 0
+    Tracker.scenarioSet = snap.scenario and snap.scenario.set or nil
     -- A new pop-up opens a folded list, as the game's tracker expands for one.
     local popped = {}
     for _, p in ipairs(snap.popups or {}) do
@@ -698,6 +710,8 @@ function Tracker.OnEvent(event, a, b)
         if n == Tracker.popupCount then return end
     elseif event == "PLAYER_MONEY" and not Tracker.money then
         return
+    elseif event == "UPDATE_UI_WIDGET" then
+        if not (Tracker.scenarioSet and type(a) == "table" and a.widgetSetID == Tracker.scenarioSet) then return end
     end
     local r = Tracker.reasons
     if event == "QUEST_ACCEPTED" then

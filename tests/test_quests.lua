@@ -4108,3 +4108,63 @@ T.test("quests tracker: hovering keeps each row's dim tween key and step instead
     for i = 2, #steps do T.eq(steps[i], steps[1], "the same step each time") end
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
+
+-- In a delve the game's tracker shows the scenario at the top (its name, the
+-- stage, its objectives and a percent bar, the tier and lives); Daylight UI's
+-- showed none of it.
+local function delve(objs)
+    _G.C_Scenario = { IsInScenario = function() return true end }
+    _G.C_ScenarioInfo = {
+        GetScenarioInfo = function() return { name = "The Labyrinth of Kindo'jan", currentStage = 1, numStages = 1, isComplete = false } end,
+        GetScenarioStepInfo = function() return { title = "Spirit Thieves", description = "", numCriteria = #objs, widgetSetID = 77 } end,
+        GetCriteriaInfo = function(i) return objs[i] end,
+    }
+    _G.C_UIWidgetManager = {
+        GetAllWidgetsBySetID = function(set) if set == 77 then return { { widgetID = 5, widgetSetID = 77 } } end return {} end,
+        GetScenarioHeaderDelvesWidgetVisualizationInfo = function(id)
+            if id == 5 then return { tierText = "6", currencies = { { text = "5" } } } end
+        end,
+    }
+end
+local function undelve() _G.C_Scenario, _G.C_ScenarioInfo, _G.C_UIWidgetManager = nil, nil, nil end
+
+T.test("quests: a delve shows its scenario first, with its stage, tier, lives and progress bar", function()
+    delve({ { description = "Disrupt the Vilebranch", isWeightedProgress = true, quantity = 37, totalQuantity = 100, completed = false },
+            { description = "Find the cache", quantity = 1, totalQuantity = 3, completed = false } })
+    local b, ns = lay({ quests = { STEW } })
+    T.eq(b[1].key, "section:scenario")
+    T.eq(b[1].label, "The Labyrinth of Kindo'jan")
+    local s = b[2]
+    T.eq(s.key, "scenario:step")
+    T.eq(s.lines[1].text, "Spirit Thieves")
+    T.eq(s.lines[2].kind, "info")
+    T.eq(s.lines[2].text, "Tier 6  ·  Lives: 5")
+    local kinds = {}
+    for _, l in ipairs(s.lines) do kinds[#kinds + 1] = l.kind .. (l.pct and (":" .. l.pct) or "") end
+    T.eq(table.concat(kinds, ","), "title,info,obj,bar:37,obj")
+    T.eq(b[3].key, "section:quests", "quests after it")
+    T.noerror(function() ns.Clicks.Achievement(s.ach, "LeftButton") end)
+    undelve()
+end)
+
+T.test("quests: outside a scenario there's no scenario section", function()
+    local b = lay({ quests = { STEW } })
+    T.eq(b[1].key, "section:quests")
+    _G.C_Scenario = { IsInScenario = function() return false end }
+    b = lay({ quests = { STEW } })
+    T.eq(b[1].key, "section:quests")
+    undelve()
+end)
+
+T.test("quests tracker: a delve draws its scenario, and keeps every quest (not a dungeon)", function()
+    delve({ { description = "Disrupt the Vilebranch", isWeightedProgress = true, quantity = 0, completed = false } })
+    local Tr = tracker({ zone = "The Labyrinth", quests = { STEW, QW.quest(2, "Red Silk Bandanas", { zone = "Elsewhere" }) } })
+    _G.IsInInstance = function() return true, "scenario" end
+    _G.GetInstanceInfo = function() return "Delve", "scenario", 1, "Normal", 5, 0, false, 99 end
+    stub.FireEvent("PLAYER_ENTERING_WORLD"); stub.RunTimers()
+    T.truthy(Tr.frames["section:scenario"])
+    T.truthy(Tr.frames["scenario:step"])
+    T.truthy(Tr.frames["quest:1"]); T.truthy(Tr.frames["quest:2"], "a quest from outside still shows")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    undungeon(); undelve()
+end)
