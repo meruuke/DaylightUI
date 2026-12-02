@@ -146,7 +146,7 @@ end
 
 local function parts(l)
     if l.kind == "title" then
-        local list = { l.label, l.tag, l.party, l.voice }
+        local list = { l.label, l.tag, l.party, l.voice, l.group }
         for _, slot in pairs(l.slots or {}) do list[#list + 1] = slot end
         return list
     end
@@ -189,6 +189,7 @@ local function newLine(f, kind)
             l.party = Look.NewParty(f)
             Style.SetTextSlot(l.party.count, ns.MEDIA.font)
             l.voice = ns.Voice.New(f)
+            l.group = Rows.NewGroupButton(f)
         end
         if kind == "obj" then
             l.count = Style.Text(f, 11, "RIGHT", ns.MEDIA.font)
@@ -251,6 +252,53 @@ end
 
 -- Spoken's Play button at the right end of the title line, before the party mark
 -- and level with its first line. Eases in and out like the mark.
+-- A world quest you can find a group for (Data's q.group): the game's group
+-- finder button at the title's right end, past the Play button and party mark.
+-- A click searches the Premade Groups for it, as the game's tracker button does.
+Rows.GROUP_ICON = "Interface\\Icons\\INV_Misc_GroupNeedMore"
+Rows.GROUP_SIZE = 14
+function Rows.NewGroupButton(row)
+    local b = CreateFrame("Button", nil, row)
+    b:SetSize(Rows.GROUP_SIZE, Rows.GROUP_SIZE)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetAllPoints(b)
+    b.icon:SetTexture(Rows.GROUP_ICON)
+    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b:RegisterForClicks("LeftButtonUp")
+    b:SetScript("OnClick", function(self)
+        if type(self.questID) == "number" and type(LFGListUtil_FindQuestGroup) == "function" then
+            pcall(LFGListUtil_FindQuestGroup, self.questID, true)
+        end
+    end)
+    b:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(DUI.L["Find a group"])
+            GameTooltip:Show()
+        end
+        if ns.Tracker then ns.Tracker.HoverDim(row) end
+    end)
+    b:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+        if ns.Tracker then ns.Tracker.HoverDim(nil) end
+    end)
+    b:Hide()
+    return b
+end
+
+function Rows.PaintGroup(f, l, ln, b, look)
+    local g = l.group
+    if not g then return end
+    if not (ln.group and b.quest) then g:Hide(); return end
+    g.questID = b.quest.id
+    g:ClearAllPoints()
+    g:SetPoint("CENTER", f, "TOPRIGHT",
+        -((ln.party and Layout.PARTY_W or 0) + (ln.voice and Layout.VOICE_W or 0) + Layout.GROUP_W / 2),
+        -(ln.y + math.floor((look.s.title + Layout.LEADING) / 2 + 0.5)))
+    g:SetAlpha(f.dim or 1)
+    g:Show()
+end
+
 local function paintVoice(f, l, ln, b, look, animate)
     local v = l.voice
     local on = ln.voice == true and b.quest ~= nil and ns.Voice.Bind(v, b.quest.id, b.quest.title)
@@ -348,11 +396,12 @@ local function paintLine(f, l, ln, b, look, fx)
     if ln.kind == "title" then
         Style.SetTextSize(l.label, s.title)
         l.label:SetText(ln.text)
-        local room = Layout.TitleRoom(W, ln.tag, ln.party, ln.voice, ln.slots)
+        local room = Layout.TitleRoom(W, ln.tag, ln.party, ln.voice, ln.slots, ln.group)
         place(l.label, f, Layout.TITLE_X, ln.y, room)
         paintTag(f, l, ln, look, room)
         paintParty(f, l, ln, look, fx and l.last ~= nil)
         paintVoice(f, l, ln, b, look, fx and l.last ~= nil)
+        Rows.PaintGroup(f, l, ln, b, look)
         paintSlots(f, l, ln, b, look)
         local r, g, bl
         if b.quest then r, g, bl = Look.TitleColor(look, b.quest) else r, g, bl = Look.Color(look, "header") end

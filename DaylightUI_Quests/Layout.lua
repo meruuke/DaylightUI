@@ -88,27 +88,30 @@ function Layout.SlotsRoom(slots)
     return w
 end
 
-function Layout.TitleRoom(width, tag, party, voice, slots)
+Layout.GROUP_W = 18          -- room on the title's right for a world quest's group finder button (Rows)
+
+function Layout.TitleRoom(width, tag, party, voice, slots, group)
     return width - Layout.TITLE_X - (tag and Layout.TagRoom(tag) or 0) - (party and Layout.PARTY_W or 0)
-        - (voice and Layout.VOICE_W or 0) - Layout.SlotsRoom(slots)
+        - (voice and Layout.VOICE_W or 0) - Layout.SlotsRoom(slots) - (group and Layout.GROUP_W or 0)
 end
 
-local function titleLine(lines, title, o, measure, level, tag, party, voice, slots)
+local function titleLine(lines, title, o, measure, level, tag, party, voice, slots, group)
     if o.caps then title = DaylightUI.Style.Upper(title) end
     if o.levels and type(level) == "number" and level > 0 then title = "[" .. level .. "] " .. title end
     tag = o.tags and Layout.TAG_W[tag] and tag or nil
     party = o.party and type(party) == "number" and party > 0 and party or nil
     voice = voice == true or nil
-    local room = Layout.TitleRoom(o.width, tag, party, voice, slots)
+    group = group == true or nil
+    local room = Layout.TitleRoom(o.width, tag, party, voice, slots, group)
     local h = lineH(o.sizes.title, title, room, measure)
     lines[1] = { key = "title", kind = "title", y = 0, h = h, text = title, tag = tag, party = party, voice = voice,
-        slots = slots }
+        slots = slots, group = group }
     return h
 end
 
 local function questBlock(q, o, measure, gap)
     local lines = {}
-    local y = titleLine(lines, q.title, o, measure, q.level, q.tag, q.party, q.voice, q.slots)
+    local y = titleLine(lines, q.title, o, measure, q.level, q.tag, q.party, q.voice, q.slots, q.group)
     local folded = o.folds and o.folds["q" .. q.id]
     if o.foldReady and q.state == "ready" and not q.timer then folded = true end
     -- The game's waypoint line comes first, above the objectives or the hand-in.

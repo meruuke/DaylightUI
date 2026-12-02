@@ -344,6 +344,8 @@ function Data.WorldQuests(timers, focus, skip)
         if not q then return end
         if call(api(QL, "IsWorldQuest"), id) == true then
             q.world, q.zone = true, Data.WORLD
+            -- Elite and group world quests: a button to find a group (Rows.PaintGroup).
+            q.group = call(api(C_LFGList, "CanCreateQuestGroup"), id) == true or nil
             world[#world + 1] = q
         else
             q.bonus, q.zone = true, Data.BONUS

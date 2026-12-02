@@ -4217,3 +4217,25 @@ T.test("quests: world quests and bonus objectives get their own sections, with t
     for _, x in ipairs(b) do if x.key == "quest:901" then T.isnil(x.quest.timer, "a day left doesn't") end end
     unworld()
 end)
+
+-- An elite world quest has the game's group finder button by its title; a click
+-- searches the Premade Groups for it.
+T.test("quests tracker: an elite world quest gets a group finder button that searches for it", function()
+    local Tr = tracker({ quests = { STEW } })
+    worldQuests({ watched = { 900 }, tasks = {}, inArea = {}, world = { [900] = true }, titles = { [900] = "Cragpine" },
+                  left = {}, objs = { [900] = { { text = "0/1 Cragpine slain", numFulfilled = 0, numRequired = 1, finished = false } } } })
+    _G.C_LFGList = { CanCreateQuestGroup = function(id) return id == 900 end }
+    local searched
+    _G.LFGListUtil_FindQuestGroup = function(id) searched = id end
+    stub.FireEvent("QUEST_WATCH_LIST_CHANGED"); stub.RunTimers()
+    local f = Tr.frames["quest:900"]
+    T.truthy(f, "the world quest shows")
+    local g = f.lines.title.group
+    T.truthy(g:IsShown(), "its group button shows")
+    g:GetScript("OnClick")(g)
+    T.eq(searched, 900)
+    T.falsy(Tr.frames["quest:1"].lines.title.group:IsShown(), "a normal quest has none")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    _G.C_LFGList, _G.LFGListUtil_FindQuestGroup = nil, nil
+    unworld()
+end)
