@@ -551,3 +551,26 @@ T.test("nameplates: your pet's bar is at least petHeight tall and friendly green
     T.eq(pet.laid.h >= 8, true)
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
+
+-- In a dungeon the pet's plate was a thin friendly bar beside the full enemy
+-- plates. It takes the enemy plates' look unless friendly.petStyle says otherwise.
+T.test("nameplates: your pet's plate looks like the enemy plates, or the friendly ones if chosen", function()
+    login()
+    local DUI = DaylightUI
+    local Plate = stub.nameplates.Plate
+    DUI:Set("Nameplates", "friendly.enabled", false)
+    stub.RunTimers()
+    stub.units.pet = { name = "Araxradath", health = 100, maxHealth = 100, friend = true, reaction = 5 }
+    stub.units.nameplate1 = stub.units.pet
+    stub.units.nameplate2 = { name = "Guard Hammond", reaction = 5, health = 100, maxHealth = 100 }
+    local pet, guard = added("nameplate1"), added("nameplate2")
+    local cfg = stub.nameplates.cfg
+    T.eq(Plate.Cfg(pet), cfg, "the enemy settings")
+    T.truthy(Plate.Cfg(guard) ~= cfg, "other friendly plates keep theirs")
+    T.eq(pet.laid.h, cfg.height, "the enemy bar's height")
+    DUI:Set("Nameplates", "friendly.petStyle", "friendly")
+    stub.RunTimers()
+    T.truthy(Plate.Cfg(pet) ~= cfg)
+    T.eq(pet.laid.h, cfg.friendly.petHeight, "the friendly look, at least petHeight")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)

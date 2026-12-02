@@ -382,7 +382,18 @@ local friendlyCfg = setmetatable({}, { __index = function(_, k)
     if type(f) == "table" and f[k] ~= nil then return f[k] end
     return c[k]
 end })
-function Plate.Cfg(p) return p and p.friendly and friendlyCfg or ns.cfg end
+-- Your pet's plate takes the enemy plates' look (size, health text, colors) by
+-- default, so it reads like every other full plate (friendly.petStyle "enemy");
+-- "friendly" keeps the Friendly page's.
+local function petLooksEnemy(p)
+    if p.mine ~= "pet" then return false end
+    local f = ns.cfg.friendly
+    return not (type(f) == "table" and f.petStyle == "friendly")
+end
+function Plate.Cfg(p)
+    if not (p and p.friendly) or petLooksEnemy(p) then return ns.cfg end
+    return friendlyCfg
+end
 
 -- A plate's bar animation settings for one bar (kind "health" | "power" |
 -- "cast"), read live so a friendly plate and a profile change are followed.
