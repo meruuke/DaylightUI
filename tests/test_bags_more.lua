@@ -4486,3 +4486,28 @@ T.test("bags: with the done quest mark off, nothing fades, the tooltip is quiet 
     T.eq(totem.dluiQuestDone, 704, "switched back on, it marks again")
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
+
+-- Retail: a plain mouse right-click on a bag item was blocked
+-- (ADDON_ACTION_FORBIDDEN, UseContainerItem): the slot's own click runs tainted
+-- and using an item is protected there. The secure use button covers the mouse
+-- too, without a controller; a vendor still gets the slot's own click.
+T.test("bags on Retail: a mouse right-click uses the item through the secure button", function()
+    local ns = login()
+    local was = DaylightUI.IS_RETAIL
+    DaylightUI.IS_RETAIL = true
+    open(ns)
+    local slotButton = ns.Bags.buttons[0][1]
+    local enter, leave = slotButton:GetScript("OnEnter"), slotButton:GetScript("OnLeave")
+    enter(slotButton)
+    local useButton = _G.DaylightUIBagUse
+    T.truthy(useButton and useButton:IsShown(), "on the hovered slot, no controller needed")
+    T.eq(useButton:GetAttribute("macrotext"), "/use 0 1")
+    leave(slotButton)
+    T.falsy(useButton:IsShown())
+    _G.MerchantFrame = CreateFrame("Frame", "MerchantFrame", UIParent)
+    enter(slotButton)
+    T.falsy(useButton:IsShown(), "at a vendor a right-click sells: the slot's own click")
+    leave(slotButton)
+    _G.MerchantFrame:Hide(); _G.MerchantFrame = nil
+    DaylightUI.IS_RETAIL = was
+end)

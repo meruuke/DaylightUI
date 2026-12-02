@@ -659,6 +659,10 @@ ns.OPTIONS = { pages = {
         { label = "Friendly plates", items = {
             { type = "toggle", key = "friendly.hideInInstance", since = "1.6.5", label = "Hide friendly plates in instances",
               desc = "No plates over friendly players and NPCs in dungeons, raids, battlegrounds and arenas. They come back as you leave." },
+            { type = "toggle", key = "friendly.petBar", since = "2.5.6", label = "Health bar on my pet",
+              desc = "Your own pet's plate shows its health bar, even while friendly plates show only names." },
+            { type = "toggle", key = "friendly.guardianBar", since = "2.5.6", label = "Bars on my guardians",
+              desc = "Your short-lived helpers (Wild Imps, Treants and the like) get health bars too when friendly bars are on. Off keeps them to their names." },
             { type = "toggle", key = "friendly.groupOnly", since = "2.5.4", label = "Only my group's players",
               desc = "Friendly players get a plate only when they're in your party or raid. Everyone else shows none, so busy towns stay clear. Friendly NPCs keep theirs." },
             { type = "toggle", key = "friendly.totems", label = "Totems as badges", since = "1.8.0",

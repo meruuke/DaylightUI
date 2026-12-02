@@ -429,3 +429,49 @@ T.test("nameplates: every plate in a crowd of more than 40 is Daylight UI's, aft
     T.eq(#missing, 0, "taken again by the check: " .. table.concat(missing, ","))
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
+
+-- Friendly plates showed only names, so a warlock couldn't watch the Felguard's
+-- health; turning friendly bars on gave every Wild Imp one too. Your pet keeps its
+-- bar with friendly bars off, and your guardians stay names with them on.
+T.test("nameplates: your pet gets a health bar on a name-only friendly plate, your imps don't", function()
+    login()
+    local DUI = DaylightUI
+    local Plate = stub.nameplates.Plate
+    local was = _G.UnitIsOwnerOrControllerOfUnit
+    _G.UnitIsOwnerOrControllerOfUnit = function(a, u)
+        local x = stub.units[u]
+        return a == "player" and x ~= nil and x.mine == true
+    end
+    DUI:Set("Nameplates", "friendly.enabled", false)
+    stub.RunTimers()
+    local felguard = { name = "Araxradath", reaction = 5, health = 100, maxHealth = 100, mine = true }
+    stub.units.pet = felguard
+    stub.units.nameplate1 = felguard
+    stub.units.nameplate2 = { name = "Wild Imp", reaction = 5, health = 40, maxHealth = 40, mine = true }
+    stub.units.nameplate3 = { name = "Guard Hammond", reaction = 5, health = 100, maxHealth = 100 }
+    local pet, imp, guard = added("nameplate1"), added("nameplate2"), added("nameplate3")
+    local c = stub.nameplates.cfg
+    T.eq(pet.mine, "pet")
+    T.eq(imp.mine, "guardian")
+    T.falsy(Plate.NameOnly(pet, c), "the pet has its bar")
+    T.truthy(Plate.NameOnly(imp, c), "an imp is just its name")
+    T.truthy(Plate.NameOnly(guard, c), "other friendly NPCs are just names")
+    DUI:Set("Nameplates", "friendly.enabled", true)
+    stub.RunTimers()
+    T.truthy(Plate.NameOnly(imp, c), "imps stay names with friendly bars on")
+    T.falsy(Plate.NameOnly(guard, c))
+    DUI:Set("Nameplates", "friendly.guardianBar", true)
+    T.falsy(Plate.NameOnly(imp, c), "unless asked for")
+    DUI:Set("Nameplates", "friendly.enabled", false)
+    DUI:Set("Nameplates", "friendly.petBar", false)
+    stub.RunTimers()
+    T.truthy(Plate.NameOnly(pet, c), "the pet's bar can be turned off")
+    DUI:Set("Nameplates", "friendly.petBar", true)
+    -- Dismissed: the plate isn't your pet any more.
+    stub.units.pet = nil
+    stub.FireEvent("UNIT_PET", "player")
+    stub.RunTimers()
+    T.eq(pet.mine, "guardian")
+    _G.UnitIsOwnerOrControllerOfUnit = was
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)

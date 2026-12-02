@@ -1134,6 +1134,8 @@ function Manager.Start()
             C_Timer.After(0, recolor)
         end)
     end
+    -- Your pet came or went: its plate gets or loses its bar (Plate.Mine).
+    DUI.RegisterEvent("UNIT_PET", DUI.Soon(function() Manager.Each(ns.Plate.UpdateMine) end))
     -- Friendly bars that wait for a fight (friendly.barWhen).
     ns.Plate.inFight = plain(UnitAffectingCombat, "player") == true
     DUI.RegisterEvent("PLAYER_REGEN_DISABLED", function() ns.Plate.FightChanged(true) end)

@@ -266,10 +266,36 @@ local function waitsForFight(p, c)
     return p.friendly and f.enabled and f.barWhen == "combat" and not Plate.inFight and not p.isSample
 end
 
+-- Your own units on friendly plates: your pet (friendly.petBar) keeps a health bar
+-- even with friendly bars off; your guardians (Wild Imps, a Treant, a Water
+-- Elemental's copies) stay name-only even with them on (friendly.guardianBar).
+function Plate.Mine(unit)
+    if not unit then return nil end
+    if plain(UnitIsUnit, unit, "pet") == true then return "pet" end
+    if plain(UnitIsOwnerOrControllerOfUnit, "player", unit) == true then return "guardian" end
+    return nil
+end
+
 -- Name-only plates: game objects, and friendly plates while friendly bars are off
 -- or waiting for a fight.
 function Plate.NameOnly(p, c)
-    return p.object or (p.friendly and not c.friendly.enabled) or waitsForFight(p, c) or false
+    if p.object then return true end
+    if p.friendly and not p.isSample then
+        local f = c.friendly
+        if p.mine == "pet" and f.petBar ~= false then return waitsForFight(p, c) end
+        if p.mine == "guardian" and f.guardianBar ~= true then return true end
+    end
+    return (p.friendly and not c.friendly.enabled) or waitsForFight(p, c) or false
+end
+
+-- Your pet came or went (UNIT_PET): a plate whose answer changed is laid out again.
+function Plate.UpdateMine(p)
+    if not p.unit then return end
+    local now = Plate.Mine(p.unit)
+    if now == p.mine then return end
+    p.mine = now
+    Plate.Layout(p)
+    Plate.UpdateAll(p)
 end
 
 -- What goes with the bar when "hurt" hides it: your target's outline (and its
@@ -3731,6 +3757,7 @@ function Plate.Install(p, unit)
     DUI.BarFx.SetUnit(p.health, unit)
     p.friendly = Plate.IsFriendly(unit)
     p.object = Plate.IsObject(unit)
+    p.mine = Plate.Mine(unit)
     listen(p, unit)
     Plate.Layout(p)
     ns.Auras.SetUnit(p, unit)
@@ -3749,6 +3776,7 @@ function Plate.Uninstall(p)
     -- this unit left showing. Its level, guild or title line, quest mark and raid
     -- marker arrive the frame after it's shown (Plate.UpdateFirst).
     p.sizeGroup, p.colored, p.corpse, p.softOnly, p.threatSize, p.groupHidden = nil, nil, nil, nil, nil, nil
+    p.mine = nil
     p.guild, p.questShownNow, p.questTextNow, p.questUnit = nil, nil, nil, nil
     p.questKindNow, p.questRNow = nil, nil
     p.level:SetText("")

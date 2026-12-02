@@ -282,6 +282,14 @@ local function controllerUIOn()
     return DUI.Pad ~= nil and DUI.Pad.On() == true
 end
 
+-- Retail: using a bag item is protected, and the slot's own click runs the game's
+-- click code tainted (the button is this addon's), so a plain right-click was
+-- blocked (ADDON_ACTION_FORBIDDEN on UseContainerItem). There the secure use
+-- button covers the mouse too, not only a controller.
+local function secureUseOn()
+    return DUI.IS_RETAIL == true or controllerUIOn()
+end
+
 local function spellTargeting()
     return type(SpellIsTargeting) == "function" and SpellIsTargeting() == true
 end
@@ -415,7 +423,7 @@ function Items.UseOver(slotButton, fromEvent)
     if Items.InCombat() then return end
     local bag, slot = bagAndSlotOf(slotButton)
     local ours = ns.window and windowOf(slotButton) == ns.window
-    if not ours or not controllerUIOn() or type(bag) ~= "number" or type(slot) ~= "number"
+    if not ours or not secureUseOn() or type(bag) ~= "number" or type(slot) ~= "number"
         or slotButton.dluiGuarded or spellTargeting()
         or (IsModifierKeyDown and IsModifierKeyDown()) or Items.CursorBusy()
         or (ns.Window and ns.Window.HandsOver(Items.InfoAt(bag, slot)))
