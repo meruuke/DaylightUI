@@ -8,7 +8,7 @@ and carries the Retail port on the `retail` branch.
 
 ## What the port changes
 
-- Every `.toc`: `## Interface: 120105, 16001` so the same files load on Retail and on Forever.
+- Every `.toc`: `## Interface: 120107, 16001` so the same files load on Retail and on Forever.
 - `Core.lua`: `DUI.SafeRegister`, which skips events this client doesn't have
   (for example `UNIT_HAPPINESS` or `COMBO_TARGET_CHANGED` on Retail) instead of reporting an error.
 - Unit frames and nameplates: event registration goes through `DUI.SafeRegister`.
