@@ -269,9 +269,25 @@ end
 -- Your own units on friendly plates: your pet (friendly.petBar) keeps a health bar
 -- even with friendly bars off; your guardians (Wild Imps, a Treant, a Water
 -- Elemental's copies) stay name-only even with them on (friendly.guardianBar).
-function Plate.Mine(unit)
+-- On Retail the unit checks can answer secret (nil here), so the pet is also found
+-- by the game's own plate: the one it gives the "pet" token is this unit's.
+local function petPlate(unit, nameplate)
+    local get = C_NamePlate and C_NamePlate.GetNamePlateForUnit
+    if type(get) ~= "function" then return nil end
+    local ok, mine = pcall(get, "pet", issecure and issecure() or false)
+    if not ok or type(mine) ~= "table" then return false end
+    if not nameplate then
+        local ok2, its = pcall(get, unit, issecure and issecure() or false)
+        nameplate = ok2 and its or nil
+    end
+    return nameplate ~= nil and mine == nameplate
+end
+
+function Plate.Mine(unit, nameplate)
     if not unit then return nil end
-    if plain(UnitIsUnit, unit, "pet") == true then return "pet" end
+    local same = plain(UnitIsUnit, unit, "pet")
+    if same == nil then same = petPlate(unit, nameplate) end
+    if same == true then return "pet" end
     if plain(UnitIsOwnerOrControllerOfUnit, "player", unit) == true then return "guardian" end
     return nil
 end
@@ -291,7 +307,7 @@ end
 -- Your pet came or went (UNIT_PET): a plate whose answer changed is laid out again.
 function Plate.UpdateMine(p)
     if not p.unit then return end
-    local now = Plate.Mine(p.unit)
+    local now = Plate.Mine(p.unit, p.nameplate)
     if now == p.mine then return end
     p.mine = now
     Plate.Layout(p)
@@ -3757,7 +3773,7 @@ function Plate.Install(p, unit)
     DUI.BarFx.SetUnit(p.health, unit)
     p.friendly = Plate.IsFriendly(unit)
     p.object = Plate.IsObject(unit)
-    p.mine = Plate.Mine(unit)
+    p.mine = Plate.Mine(unit, p.nameplate)
     listen(p, unit)
     Plate.Layout(p)
     ns.Auras.SetUnit(p, unit)

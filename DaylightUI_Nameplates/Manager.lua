@@ -1527,3 +1527,48 @@ DUI.RegisterCommand("platefix", function(rest)
     Manager.FixDone(Manager.fixStep)
     DUI.Print(L["Copy the text in the box and send it to the Daylight UI team, then /reload."])
 end, L["/dui platefix - run while nameplates are invisible, one step each time, and say which step brought them back"])
+
+-- /dui petplate: what each friendly plate in sight is and why it shows a bar or
+-- just the name, for a report when your pet's plate has no health bar.
+local function word(v)
+    if v == nil then return "?" end
+    return tostring(v)
+end
+
+function Manager.PetPlateReport()
+    local lines = {}
+    local Plate = ns.Plate
+    local f = ns.cfg and ns.cfg.friendly or {}
+    local inst = type(IsInInstance) == "function" and plain(IsInInstance) or nil
+    local cvar = function(k)
+        if type(GetCVar) ~= "function" then return "?" end
+        local ok, v = pcall(GetCVar, k)
+        return ok and word(v) or "?"
+    end
+    lines[#lines + 1] = string.format("petplate: pet=%s instance=%s friendlyBars=%s petBar=%s guardianBar=%s npcPlates=%s",
+        word(plain(UnitExists, "pet")), word(inst), word(f.enabled), word(f.petBar), word(f.guardianBar),
+        cvar("nameplateShowFriendlyNpcs"))
+    local get = C_NamePlate and C_NamePlate.GetNamePlateForUnit
+    for i = 1, Manager.TOKENS do
+        local unit = "nameplate" .. i
+        if plain(UnitExists, unit) == true then
+            local friendly = Plate.IsFriendly(unit)
+            local np = get and select(2, pcall(get, unit, issecure and issecure() or false)) or nil
+            local p = byUnit[unit]
+            if friendly then
+                lines[#lines + 1] = string.format("  %s %s: ours=%s forbidden=%s isPet=%s owner=%s mine=%s nameOnly=%s",
+                    unit, word(plain(UnitName, unit)), word(p ~= nil),
+                    word(type(np) == "table" and forbidden(np)),
+                    word(plain(UnitIsUnit, unit, "pet")),
+                    word(plain(UnitIsOwnerOrControllerOfUnit, "player", unit)),
+                    word(p and p.mine), word(p and Plate.NameOnly(p, Plate.Cfg(p))))
+            end
+        end
+    end
+    if #lines == 1 then lines[2] = "  no friendly plates in sight" end
+    return lines
+end
+
+DUI.RegisterCommand("petplate", function()
+    for _, line in ipairs(Manager.PetPlateReport()) do DUI.Print(line) end
+end, L["/dui petplate - what each friendly plate is, for a report when your pet's plate has no bar"])

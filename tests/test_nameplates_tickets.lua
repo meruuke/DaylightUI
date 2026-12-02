@@ -475,3 +475,35 @@ T.test("nameplates: your pet gets a health bar on a name-only friendly plate, yo
     _G.UnitIsOwnerOrControllerOfUnit = was
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
+
+-- In game the pet's plate stayed name-only: on Retail UnitIsUnit can answer
+-- secret. The game's plate for the "pet" token still says which plate it is.
+T.test("nameplates: your pet is found by its game plate when the unit check is secret; /dui petplate reports", function()
+    login()
+    local DUI = DaylightUI
+    local Plate = stub.nameplates.Plate
+    local isUnit, get = _G.UnitIsUnit, C_NamePlate.GetNamePlateForUnit
+    _G.UnitIsUnit = function(a, b)
+        if a == "pet" or b == "pet" then return nil end
+        return isUnit(a, b)
+    end
+    C_NamePlate.GetNamePlateForUnit = function(unit, ...)
+        if unit == "pet" then return get("nameplate1", ...) end
+        return get(unit, ...)
+    end
+    DUI:Set("Nameplates", "friendly.enabled", false)
+    stub.RunTimers()
+    stub.units.pet = { name = "Araxradath", reaction = 5, health = 100, maxHealth = 100 }
+    stub.units.nameplate1 = stub.units.pet
+    stub.units.nameplate2 = { name = "Guard Hammond", reaction = 5, health = 100, maxHealth = 100 }
+    local pet, guard = added("nameplate1"), added("nameplate2")
+    T.eq(pet.mine, "pet")
+    T.falsy(guard.mine)
+    T.falsy(Plate.NameOnly(pet, stub.nameplates.cfg), "the pet has its bar")
+    local lines = stub.nameplates.Manager.PetPlateReport()
+    T.truthy(#lines >= 3, "a line per friendly plate")
+    T.truthy(lines[2]:find("mine=pet", 1, true), lines[2])
+    DUI.RunCommand("petplate")
+    _G.UnitIsUnit, C_NamePlate.GetNamePlateForUnit = isUnit, get
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
