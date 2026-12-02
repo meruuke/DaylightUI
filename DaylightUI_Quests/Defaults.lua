@@ -15,6 +15,7 @@ ns.DEFAULTS = {
     media = DaylightUI.Media.AreaDefaults(ns.MEDIA_BARS),
     width = 226,              -- used when matchMap is off or there's no minimap
     matchMap = true,          -- same width as the info panel's minimap
+    mapGap = 16,              -- room between the info panel above and the list (its spot under the panel only)
     maxHeight = 560,          -- the list scrolls past this
     zoneNames = true,
     compact = false,

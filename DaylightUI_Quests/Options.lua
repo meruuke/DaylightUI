@@ -62,6 +62,8 @@ ns.OPTIONS = { pages = {
               desc = "As wide as the minimap above it, so their edges line up. When off, it uses the width below." },
             { type = "slider", key = "width", label = "Quest tracker width", min = 160, max = 600, unit = "px",
               desc = "How wide the list is.", disabled = isOn("matchMap") },
+            { type = "slider", key = "mapGap", since = "2.5.6", label = "Space under the minimap", min = 0, max = 60, unit = "px",
+              desc = "How far below the info panel the list starts. Only while it sits in its usual spot; a tracker you moved in unlock mode stays where you put it." },
             { type = "slider", key = "maxHeight", label = "Quest tracker height limit", min = 200, max = 1200, step = 10, unit = "px",
               desc = "How tall the quest tracker can grow. Past this, the list scrolls with the mouse wheel." },
             { type = "toggle", key = "growUp", label = "Quest tracker grows upward",

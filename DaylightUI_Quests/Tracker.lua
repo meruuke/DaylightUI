@@ -1026,6 +1026,7 @@ function Tracker.Apply(path)
     -- The All / This zone buttons may be showing when the filter changes.
     if Tracker.controls then Tracker.PaintControls() end
     if path == "growUp" then Tracker.Anchor() end
+    if path == "mapGap" then DUI.SafeCall(DUI.Movers.Apply, Tracker.MOVER) end
     if path == "instances" then Tracker.CheckInstance(true) end
     if path == "sort" then Tracker.near = nil; Tracker.NearTick() end
     if path and Tracker.FADE_PATHS[path] then
@@ -1038,7 +1039,10 @@ end
 
 -- Below the info panel if it's there, otherwise below the screen corner.
 function Tracker.Default()
-    if _G.DaylightUITrackerAnchor then return { "TOPRIGHT", "DaylightUITrackerAnchor", "TOPRIGHT", 0, 0 } end
+    if _G.DaylightUITrackerAnchor then
+        local gap = db and tonumber(db.mapGap) or 0
+        return { "TOPRIGHT", "DaylightUITrackerAnchor", "TOPRIGHT", 0, -math.max(0, gap) }
+    end
     return Tracker.FALLBACK
 end
 

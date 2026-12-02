@@ -4239,3 +4239,21 @@ T.test("quests tracker: an elite world quest gets a group finder button that sea
     _G.C_LFGList, _G.LFGListUtil_FindQuestGroup = nil, nil
     unworld()
 end)
+
+-- The list sat tight against the info panel above it: its usual spot leaves
+-- some room (mapGap), and the setting moves it at once.
+T.test("quests tracker: its usual spot leaves mapGap under the info panel", function()
+    local inGroup = _G.IsInGroup
+    _G.IsInGroup = inGroup or function() return false end
+    local Tr = tracker({ quests = {} }, { infopanel = true, before = QW.panelWorld })
+    T.eq(DaylightUI:Get("Quests", "mapGap"), 16)
+    T.eq(Tr.Default()[5], -16)
+    DaylightUI:Set("Quests", "mapGap", 30)
+    stub.RunTimers()
+    T.eq(Tr.Default()[5], -30)
+    local _, rel, _, _, y = DaylightUIQuestTracker:GetPoint(1)
+    T.eq(rel, DaylightUITrackerAnchor)
+    T.eq(y, -30, "moved down at once")
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+    _G.IsInGroup = inGroup
+end)
