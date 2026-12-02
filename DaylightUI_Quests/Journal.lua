@@ -956,7 +956,9 @@ function Journal.Do(k, q)
     elseif k == "focus" then
         local ST = C_SuperTrack
         if ST and ST.SetSuperTrackedQuestID then
-            ST.SetSuperTrackedQuestID(call(ST.GetSuperTrackedQuestID) == q.id and 0 or q.id)
+            local id = call(ST.GetSuperTrackedQuestID) == q.id and 0 or q.id
+            ST.SetSuperTrackedQuestID(id)
+            DUI.Fire("QuestFocused", id)   -- same signal as the tracker's focus (Clicks.Focus)
         end
     elseif k == "share" then Journal.Share(q)
     elseif k == "abandon" then

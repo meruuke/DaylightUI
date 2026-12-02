@@ -4257,3 +4257,15 @@ T.test("quests tracker: its usual spot leaves mapGap under the info panel", func
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
     _G.IsInGroup = inGroup
 end)
+
+-- Focusing a quest from the tracker tells other addons (a guide addon follows it).
+T.test("quests clicks: focusing a quest fires QuestFocused with its ID, 0 when cleared", function()
+    local Tr, ns = tracker({ quests = { STEW } })
+    local q = Tr.shown[3].quest
+    local got = {}
+    DaylightUI.On("QuestFocused", function(id) got[#got + 1] = id end)
+    ns.Clicks.Focus(q)
+    ns.Clicks.Focus(q)
+    T.deq(got, { q.id, 0 })
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)

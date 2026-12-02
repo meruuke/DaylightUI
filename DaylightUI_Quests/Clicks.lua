@@ -76,12 +76,18 @@ function Clicks.OnIcon(f)
 end
 
 -- The game's priority quest: its icon in the gradient, the minimap arrow on it.
+-- Fires "QuestFocused" with the quest's ID (0 when the focus is cleared), so other
+-- addons can follow a focus the player picked here, such as a guide addon opening
+-- its steps for that quest. The game's own SUPER_TRACKING_CHANGED also fires when
+-- an addon focuses a quest by itself, so it can't tell the player's pick apart.
 function Clicks.Focus(q)
     local ST = C_SuperTrack
     if not (ST and ST.SetSuperTrackedQuestID) then return end
     local on = ST.GetSuperTrackedQuestID and ST.GetSuperTrackedQuestID() == q.id
     if DUI.Sound then DUI.Sound.Play("click") end   -- same click as the journal's Focus
-    ST.SetSuperTrackedQuestID(on and 0 or q.id)
+    local id = on and 0 or q.id
+    ST.SetSuperTrackedQuestID(id)
+    DUI.Fire("QuestFocused", id)
 end
 
 -- Inserts the quest's link into an open chat box (DUI.InsertLink, which never
