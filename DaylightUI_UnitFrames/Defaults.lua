@@ -610,3 +610,11 @@ do
     end
     colorsIn(ns.DEFAULTS)
 end
+
+-- Retail port: the pet matters more here (warlock demons, hunter pets), so its
+-- frame starts bigger, with its health percent showing.
+if DaylightUI.IS_RETAIL then
+    local pet = ns.DEFAULTS.pet
+    pet.width, pet.height, pet.powerHeight, pet.showPercent = 150, 28, 5, true
+    ns.DEFAULTS.petText.percent = 13
+end

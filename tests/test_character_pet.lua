@@ -325,3 +325,19 @@ T.test("pet page: a loyalty the game already puts in brackets isn't bracketed ag
     T.truthy(sub:find("(Loyalty Level 6) Best Friend", 1, true), sub)
     T.falsy(sub:find("((", 1, true), "one bracket, not two: " .. sub)
 end)
+
+T.test("Retail port: the pet frame starts bigger, with its health percent", function()
+    local DUI = stub.Load({ module = true, before = function()
+        _G.GetBuildInfo = function() return "12.1.7", "1", "Dec 1 2026", 120107 end
+    end })
+    _G.GetBuildInfo = nil
+    T.eq(DUI:Get("UnitFrames", "pet.width"), 150)
+    T.eq(DUI:Get("UnitFrames", "pet.height"), 28)
+    T.eq(DUI:Get("UnitFrames", "pet.showPercent"), true)
+end)
+
+T.test("here the pet frame keeps the original's size", function()
+    local DUI = stub.Load({ module = true })
+    T.eq(DUI:Get("UnitFrames", "pet.width"), 94)
+    T.eq(DUI:Get("UnitFrames", "pet.showPercent"), false)
+end)
