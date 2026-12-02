@@ -534,3 +534,20 @@ T.test("nameplates on Retail: your pet's plate follows the minions setting, not 
     DUI.IS_RETAIL = was
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
+
+-- In game the pet's bar was a thin pale line: friendly bars are 4 tall, and its
+-- reaction read secret, so it took the neutral color.
+T.test("nameplates: your pet's bar is at least petHeight tall and friendly green", function()
+    login()
+    local DUI = DaylightUI
+    DUI:Set("Nameplates", "friendly.enabled", false)
+    DUI:Set("Nameplates", "friendly.healthColor", "class")
+    stub.RunTimers()
+    stub.units.pet = { name = "Araxradath", health = 100, maxHealth = 100, friend = true, reaction = 5 }
+    stub.units.nameplate1 = stub.units.pet
+    local pet = added("nameplate1")
+    T.eq(pet.mine, "pet")
+    T.truthy(pet.hp:GetHeight() >= 8, "height " .. tostring(pet.hp:GetHeight()))
+    T.eq(pet.laid.h >= 8, true)
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)

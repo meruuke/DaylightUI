@@ -158,6 +158,7 @@ ns.DEFAULTS = {
         barWhen = "always", -- "always", "combat" (only in your fights), "hurt" (in a fight or below full health)
         hideInInstance = false, -- turn off the game's friendly plates in dungeons, raids and battlegrounds (Manager.ApplyInstanceFriends)
         petBar = true, -- your own pet keeps a health bar, even with friendly bars off (Plate.NameOnly)
+        petHeight = 8, -- ...and that bar is at least this tall
         guardianBar = false, -- your guardians (Wild Imps, Treants) get bars too, with friendly bars on
         groupOnly = false, -- friendly players get a plate only when they're in your party or raid (Plate.GroupHidden)
         totems = true, -- friendly totems as a round badge in their element's color instead of their name

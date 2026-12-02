@@ -972,6 +972,11 @@ function Plate.Layout(p)
         w = math.floor(w * ns.Minion.BAR_W + 0.5)
         h = math.max(4, math.floor(h * ns.Minion.BAR_H + 0.5))
     end
+    -- Your pet's bar is never thinner than friendly.petHeight (friendly bars are
+    -- a thin 4 by default, hard to read for the one bar you watch).
+    if friendly and p.mine == "pet" and not nameOnly then
+        h = math.max(h, (c.petHeight or 8) * (group and group.height or 1))
+    end
     -- Nothing that affects the shape changed (a reused plate for another unit of the
     -- same kind, a target switch that only zooms), so no new layout. Laying out a
     -- plate redraws its borders, and in a crowd plates come and go every time the
@@ -2029,6 +2034,10 @@ function Plate.UpdateBarColor(p)
     p.flagSig = Plate.FlagSig(u)
     local c = Plate.Cfg(p)
     local r, g, b = Plate.BaseColor(u)
+    -- Your pet: its reaction can read secret on Retail, which left the bar a pale
+    -- neutral. It is always friendly.
+    local pet = p.friendly and p.mine == "pet"
+    if pet then r, g, b = Style.ReactionColor(5) end
     if c.healthColor == "custom" then r, g, b = Style.Soften(c.healthCustom[1], c.healthCustom[2], c.healthCustom[3]) end
     local t, state = Plate.ThreatColor(u)
     p.threatNow, p.threatState, p.colored = t, state, true
@@ -2068,7 +2077,7 @@ function Plate.UpdateBarColor(p)
     -- Class gradient: the unit's pair, painted last so nothing plain clears it. A
     -- tapped mob (below) still goes gray.
     if c.healthColor == "classGradient" and not onBar and not kc and DUI.Gradients then
-        DUI.Gradients.PaintUnit(p.health, u)
+        if pet then DUI.Gradients.Paint(p.health, "FRIENDLY") else DUI.Gradients.PaintUnit(p.health, u) end
     end
     local own = c.healthColor == "customGradient" and not onBar and not kc and DUI.Gradients
     if own then DUI.Gradients.PaintStops(p.health, c.healthGradient) end
