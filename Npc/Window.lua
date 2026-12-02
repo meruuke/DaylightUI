@@ -436,6 +436,10 @@ function Npc.Fill(page)
             if cost > 0 then s:Money(cost, nil, { short = type(GetMoney) == "function" and GetMoney() < cost }) end
         else
             local choosing = S.mode == "reward"
+            -- A redraw (a scale change) can come while the window still holds
+            -- the progress page's data, which has no reward lists.
+            d.choices, d.rewards = d.choices or {}, d.rewards or {}
+            d.money, d.xp = d.money or 0, d.xp or 0
             local spells, extras = d.spells or {}, d.extras or {}
             if #d.choices > 0 or #d.rewards > 0 or d.money > 0 or d.xp > 0 or #spells > 0 or #extras > 0 or d.rewardTitle then
                 s:Section(choosing and #d.choices > 1 and L["Choose your reward"] or L["Rewards"])

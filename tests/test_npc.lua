@@ -821,6 +821,16 @@ T.test("npc: progress: Continue only when the quest can be handed in; Space neve
     T.eq(#NW.Calls("CompleteQuest"), 1)
 end)
 
+T.test("npc: a redraw with the progress page's data still in hand draws without its reward lists", function()
+    local N = load()
+    NW.Quest("PROGRESS", NW.Candles())
+    frame()
+    -- The game moved on to the reward page, but its data hasn't arrived yet.
+    N.state.mode = "reward"
+    T.noerror(function() N.Apply() end)
+    T.noerror(function() N.Fill(N.frame.pages.talk) end)
+end)
+
 T.test("npc: keys: 1 picks the first line, Escape says goodbye, other keys go on to the game", function()
     local N = load()
     NW.Gossip(GOSSIP)
