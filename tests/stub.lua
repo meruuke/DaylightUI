@@ -2267,11 +2267,13 @@ _G.UnitHealthPercent = function(u, _, curve)
 end
 _G.UnitPower = function(u, kind)
     local x = U(u)
+    if x and x.classPower and kind and kind ~= 0 then return (x.classPower[kind] or {})[1] or 0 end
     if kind == 0 then return x and x.mana or 0 end
     return x and x.power or 0
 end
 _G.UnitPowerMax = function(u, kind)
     local x = U(u)
+    if x and x.classPower and kind and kind ~= 0 then return (x.classPower[kind] or {})[2] or 0 end
     if kind == 0 then return x and x.maxMana or 1 end
     return x and x.maxPower or 1
 end

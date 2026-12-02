@@ -735,7 +735,15 @@ end
 -- event. So every event reads the count and only a change redraws (energy
 -- ticks many times a second). Secret, or nothing seen yet, counts as changed.
 function Gradients.ComboSame(row, powerType)
-    if powerType == "COMBO_POINTS" or isSecret(powerType) then return false end
+    if isSecret(powerType) then return false end
+    if row.power then
+        -- Retail: only its own power's events can change the count.
+        if powerType ~= nil and powerType ~= row.powerToken then return true end
+        if type(row.last) ~= "number" then return false end
+        local n = UnitPower("player", row.power)
+        return not isSecret(n) and n == row.last
+    end
+    if powerType == "COMBO_POINTS" then return false end
     if type(row.last) ~= "number" or not GetComboPoints then return false end
     local n = GetComboPoints("player", "target")
     return not isSecret(n) and n == row.last

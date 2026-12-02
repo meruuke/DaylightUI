@@ -585,6 +585,49 @@ T.test("rogues get combo points under the bars", function()
     stub.comboPoints = nil
 end)
 
+-- Retail: every class's pip resource is its own power. Turned on after load,
+-- so only the combo row sees Retail.
+local function retailLogin(class, token, power)
+    local DUI, ns, PR = login(class, token, false)
+    stub.units.player.classPower = power
+    DUI.IS_RETAIL = true
+    DUI:Set("UnitFrames", "personal.enabled", true)
+    return DUI, ns, PR
+end
+
+T.test("Retail: a warlock's soul shards fill the pips under the bars", function()
+    local DUI, _, PR = retailLogin("WARLOCK", "MANA", { [7] = { 3, 5 } })
+    local c = PR.frame.combo
+    T.truthy(c, "a warlock has a row on Retail")
+    T.eq(#c.pips, 5, "one pip per shard")
+    T.truthy(c:IsShown())
+    T.eq(c.pips[1].bar.__value, 3)
+    stub.units.player.classPower[7][1] = 4
+    stub.FireEvent("UNIT_POWER_FREQUENT", "player", "SOUL_SHARDS")
+    T.eq(c.pips[1].bar.__value, 4)
+    stub.units.player.classPower[7][1] = 1
+    stub.FireEvent("UNIT_POWER_FREQUENT", "player", "MANA")
+    T.eq(c.pips[1].bar.__value, 4, "another power's tick doesn't redraw")
+    DUI.IS_RETAIL = false
+end)
+
+T.test("Retail: the row is as long as the power's max, and gone without it", function()
+    local DUI, _, PR = retailLogin("MAGE", "MANA", { [16] = { 0, 4 } })
+    local c = PR.frame.combo
+    T.eq(#c.pips, 4, "arcane charges: four pips")
+    T.falsy(c.all[5]:IsShown(), "the spare pips hide")
+    stub.units.player.classPower[16][2] = 0
+    stub.FireEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
+    T.eq(#c.pips, 0)
+    T.falsy(c:IsShown(), "a spec without charges shows no row")
+    DUI.IS_RETAIL = false
+end)
+
+T.test("here a warlock still has no row", function()
+    local _, _, PR = login("WARLOCK", "MANA")
+    T.isnil(PR.frame.combo)
+end)
+
 T.test("the personal combo row takes its own size and nudges", function()
     local DUI, _, PR = login("ROGUE", "ENERGY")
     local c, h = PR.frame.combo, PR.frame

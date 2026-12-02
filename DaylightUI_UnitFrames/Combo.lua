@@ -25,12 +25,60 @@ local EVENTS = { "UNIT_POWER_FREQUENT", "UNIT_DISPLAYPOWER", "UNIT_MAXPOWER" }
 
 local isSecret = DUI.IsSecret
 
+-- Retail: the class resource each class's row counts (Enum.PowerType), all of
+-- them the player's own. A class shows its row only while the game gives it a
+-- max for that power (Windwalker's chi, Arcane's charges). Up to TOP pips.
+Combo.TOP = 7
+Combo.RETAIL_POWER = {
+    ROGUE = 4, DRUID = 4,           -- ComboPoints
+    WARLOCK = 7,                    -- SoulShards
+    PALADIN = 9,                    -- HolyPower
+    MONK = 12,                      -- Chi
+    MAGE = 16,                      -- ArcaneCharges
+    EVOKER = 19,                    -- Essence
+}
+Combo.POWER_TOKEN = { [4] = "COMBO_POINTS", [7] = "SOUL_SHARDS", [9] = "HOLY_POWER",
+    [12] = "CHI", [16] = "ARCANE_CHARGES", [19] = "ESSENCE" }
+
+-- How many pips the row has now: the power's max on Retail, else MAX.
+function Combo.Max(c)
+    if not c.power then return Combo.MAX end
+    local m = UnitPowerMax("player", c.power)
+    if isSecret(m) or type(m) ~= "number" then return c.max or Combo.MAX end
+    return math.max(0, math.min(Combo.TOP, m))
+end
+
+-- The count: the player's power on Retail, the target's combo points here.
+function Combo.Count(c)
+    if c.power then return UnitPower("player", c.power) end
+    if GetComboPoints then return GetComboPoints("player", "target") end
+    return 0
+end
+
+-- Keeps the first max pips in c.pips (the ones Gradients paints and pops);
+-- the rest stay hidden in c.all. The full overlay spans the last one kept.
+local function usePips(c, max)
+    c.max = max
+    c.pips = {}
+    for i, pip in ipairs(c.all) do
+        if i <= max then
+            c.pips[i] = pip
+            pip.full:SetMinMaxValues(max - 1, max)
+            pip:Show()
+        else
+            pip:Hide()
+        end
+    end
+end
+
 function Combo.Create(target)
     local _, class = UnitClass("player")
-    if class ~= "ROGUE" and class ~= "DRUID" then return nil end
+    local power = DUI.IS_RETAIL and Combo.RETAIL_POWER[class] or nil
+    if not power and class ~= "ROGUE" and class ~= "DRUID" then return nil end
     local c = CreateFrame("Frame", nil, target)
-    c.class, c.target, c.pips = class, target, {}
-    for i = 1, Combo.MAX do
+    c.class, c.target, c.pips, c.power = class, target, {}, power
+    c.powerToken = power and Combo.POWER_TOKEN[power]
+    for i = 1, (power and Combo.TOP or Combo.MAX) do
         local pip = CreateFrame("Frame", nil, c)
         Style.Shell(pip, { borderPx = Combo.BORDER_PX, noBevel = true })
         pip.bar = Style.Bar(pip, nil, ns.UF.MEDIA.combo.bar)
@@ -53,12 +101,21 @@ function Combo.Create(target)
         c.pips[i] = pip
     end
     DUI.Gradients.ComboSweep(c)    -- the light at max points
+    c.all = c.pips
+    usePips(c, Combo.Max(c))
+    -- Talents and specs change the max (a sixth combo point, Windwalker's chi).
+    if power then DUI.SafeRegister(c, "RegisterEvent", "PLAYER_SPECIALIZATION_CHANGED") end
     for _, e in ipairs(EVENTS) do DUI.SafeRegister(c, "RegisterUnitEvent", e, "player") end
     -- Points carried onto a new target keep their count without a power event.
     DUI.SafeRegister(c, "RegisterEvent", "COMBO_TARGET_CHANGED")
     -- Energy ticks and finisher spends fire the same event, so only redraw
     -- the row when the count actually changed (Gradients.ComboSame).
     c:SetScript("OnEvent", function(self, event, _, powerType)
+        if self.power and (event == "UNIT_MAXPOWER" or event == "PLAYER_SPECIALIZATION_CHANGED") then
+            if Combo.Max(self) ~= self.max and self.cfg then
+                DUI.AfterCombat(function() Combo.Layout(self, self.cfg) end)
+            end
+        end
         if event == "UNIT_POWER_FREQUENT" and DUI.Gradients.ComboSame(self, powerType) then return end
         Combo.Update(self)
     end)
@@ -99,16 +156,18 @@ function Combo.Lift(cfg)
 end
 
 -- Pip width: the setting, or the frame's width divided up when stretched.
-local function pipWidth(cfg, f, gap)
+local function pipWidth(cfg, f, gap, n)
     if not cfg.stretch then return cfg.size end
     local span = f:GetWidth() - (f.cut or 0) - 16
-    return math.max(4, math.floor((span - (Combo.MAX - 1) * gap) / Combo.MAX))
+    return math.max(4, math.floor((span - (n - 1) * gap) / n))
 end
 
 -- Protected parent, so only call through DUI.AfterCombat.
 function Combo.Layout(c, cfg)
     if not c then return end
-    c.enabled = cfg.enabled
+    c.enabled, c.cfg = cfg.enabled, cfg
+    if c.all then usePips(c, Combo.Max(c)) end
+    local n = math.max(1, #c.pips)
     local free = cfg.anchor == "free" and c.holder ~= nil
     local onPlayer = not free and cfg.anchor == "player" and ns.frames and ns.frames.player
     local f = onPlayer or c.target
@@ -130,7 +189,7 @@ function Combo.Layout(c, cfg)
     local px = Pixel.Px(c, 1)
     local h = math.max(px, Pixel.Snap(c, Combo.Height(cfg)))
     local gap = Pixel.Snap(c, cfg.gap or Combo.GAP)
-    local w = math.max(px, Pixel.Snap(c, pipWidth(cfg, f, gap)))
+    local w = math.max(px, Pixel.Snap(c, pipWidth(cfg, f, gap, n)))
     local border = cfg.border or Combo.BORDER_PX
     local cut = Pixel.Snap(c, h * 0.5)
     local T = Pixel.Px(c, border)
@@ -160,7 +219,7 @@ function Combo.Layout(c, cfg)
     end
     local vert, rel = above and "BOTTOM" or "TOP", above and "TOP" or "BOTTOM"
     c:ClearAllPoints()
-    c:SetSize(Combo.MAX * (w + gap) - gap, h)
+    c:SetSize(n * (w + gap) - gap, h)
     if free then
         -- Placed by its handle: the holder is the row's size.
         c:SetPoint("CENTER", c.holder, "CENTER", 0, 0)
@@ -229,8 +288,10 @@ function Combo.Update(c, newTarget)
     if not c then return end
     if newTarget then c.fresh = true end
     if c.test then return end
-    -- Druids only have combo points in cat form.
+    -- Druids only have combo points in cat form. On Retail a class without
+    -- its power right now (a spec that doesn't use it) shows no row.
     local show = c.enabled
+    if show and c.power and (c.max or 0) < 1 then show = false end
     if show and c.class == "DRUID" then
         local _, token = UnitPowerType("player")
         show = isSecret(token) or token == "ENERGY"
@@ -239,8 +300,7 @@ function Combo.Update(c, newTarget)
     tellCastBar(c)
     if not show then return end
     -- Don't truth-test the count, it may be secret.
-    local n = 0
-    if GetComboPoints then n = GetComboPoints("player", "target") end
+    local n = Combo.Count(c)
     DUI.Gradients.PopCombo(c, n, c.fresh)
     c.fresh = nil
     Combo.SetCount(c, n)

@@ -683,7 +683,8 @@ function PR.Layout(cfg)
         end
     end
     -- Its own combo row, created the first time the display is on (nil except
-    -- for rogues and druids), so it costs nothing while off.
+    -- for rogues and druids, and on Retail for every class with a pip
+    -- resource), so it costs nothing while off.
     if cfg.enabled and not h.comboMade then
         h.comboMade = true
         h.combo = ns.Combo.Create(h)
