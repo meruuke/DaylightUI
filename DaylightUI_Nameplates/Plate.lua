@@ -208,7 +208,8 @@ end
 -- none. An object (a mailbox, a herb) only ever gets a plate this way, for its
 -- interact icon: its name shows only while friendly NPC plates are on.
 Plate.SOFT_UNITS = { "softinteract", "softfriend" }
-Plate.FRIENDLY_SHOW = { player = "nameplateShowFriendlyPlayers", npc = "nameplateShowFriendlyNpcs" }
+Plate.FRIENDLY_SHOW = { player = "nameplateShowFriendlyPlayers", npc = "nameplateShowFriendlyNpcs",
+                        minion = "nameplateShowFriendlyPlayerMinions" }
 
 local function cvarOff(name)
     if type(GetCVar) ~= "function" then return false end
@@ -222,6 +223,9 @@ function Plate.SoftOnly(p)
     if p.object then return cvarOff(Plate.FRIENDLY_SHOW.npc) end
     if not p.friendly then return false end
     local kind = plain(UnitIsPlayer, unit) == true and "player" or "npc"
+    -- Your pet and guardians are player minions on Retail: their plates follow
+    -- Friendly Player Nameplates and its Minions box, not friendly NPC plates.
+    if p.mine and DUI.IS_RETAIL then kind = "minion" end
     if not cvarOff(Plate.FRIENDLY_SHOW[kind]) then return false end
     for _, soft in ipairs(Plate.SOFT_UNITS) do
         if plain(UnitIsUnit, unit, soft) == true then return true end

@@ -507,3 +507,30 @@ T.test("nameplates: your pet is found by its game plate when the unit check is s
     _G.UnitIsUnit, C_NamePlate.GetNamePlateForUnit = isUnit, get
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
 end)
+
+-- On Retail your pet is a player minion: the game gives it a plate through
+-- Friendly Player Nameplates and its Minions box, with friendly NPC plates off.
+-- Daylight UI took that plate for a soft-target-only NPC plate and hid it.
+T.test("nameplates on Retail: your pet's plate follows the minions setting, not friendly NPC plates", function()
+    local cvars = { nameplateShowFriendlyPlayers = "1", nameplateShowFriendlyNpcs = "0", nameplateShowFriendlyPlayerMinions = "1" }
+    login(function()
+        _G.SetCVar = function(k, v) cvars[k] = v end
+        _G.GetCVar = function(k) return cvars[k] end
+    end)
+    local DUI = DaylightUI
+    local was = DUI.IS_RETAIL
+    DUI.IS_RETAIL = true
+    DUI:Set("Nameplates", "friendly.enabled", false)
+    stub.RunTimers()
+    stub.units.pet = { name = "Araxradath", reaction = 5, health = 100, maxHealth = 100 }
+    stub.units.nameplate1 = stub.units.pet
+    local pet = added("nameplate1")
+    T.eq(pet.mine, "pet")
+    T.falsy(pet.softOnly, "shown with NPC plates off")
+    T.truthy(pet:IsShown())
+    T.falsy(stub.nameplates.Plate.NameOnly(pet, stub.nameplates.cfg), "with its bar")
+    cvars.nameplateShowFriendlyPlayerMinions = "0"
+    T.truthy(stub.nameplates.Manager.PetPlateReport()[1]:find("minionPlates=0", 1, true))
+    DUI.IS_RETAIL = was
+    T.eq(#stub.errors, 0, tostring(stub.errors[1]))
+end)
