@@ -1546,9 +1546,10 @@ function Manager.PetPlateReport()
         return ok and word(v) or "?"
     end
     lines[#lines + 1] = string.format("petplate: pet=%s instance=%s friendlyBars=%s petBar=%s guardianBar=%s npcPlates=%s"
-        .. " playerPlates=%s minionPlates=%s",
+        .. " playerPlates=%s minionPlates=%s alwaysShow=%s",
         word(plain(UnitExists, "pet")), word(inst), word(f.enabled), word(f.petBar), word(f.guardianBar),
-        cvar("nameplateShowFriendlyNpcs"), cvar("nameplateShowFriendlyPlayers"), cvar("nameplateShowFriendlyPlayerMinions"))
+        cvar("nameplateShowFriendlyNpcs"), cvar("nameplateShowFriendlyPlayers"), cvar("nameplateShowFriendlyPlayerMinions"),
+        cvar("nameplateShowAll"))
     local get = C_NamePlate and C_NamePlate.GetNamePlateForUnit
     for i = 1, Manager.TOKENS do
         local unit = "nameplate" .. i
